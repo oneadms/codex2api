@@ -63,7 +63,7 @@ func traeCNLimitKind(code, message string) string {
 	message = strings.ToLower(strings.TrimSpace(message))
 	for _, field := range fields {
 		switch field {
-		case "insufficient_quota", "quota_exceeded", "quota_exhausted", "usage_limit_reached", "usage_limited":
+		case "4008", "insufficient_quota", "quota_exceeded", "quota_exhausted", "usage_limit_reached", "usage_limited":
 			return "usage_limit"
 		}
 	}
@@ -127,13 +127,14 @@ func applyTraeCNLimitCooldown(store *auth.Store, account *auth.Account, payload 
 	// 额度不足的报错里带着分池余额：记下来，下一次请求就能切到 Work 池。
 	recordTraeCNCreditsRemainFromPayload(account, payload)
 	reason, duration := "rate_limited", time.Minute
+	switchPool := false
 	if IsTraeCNQuotaError(payload) {
-		// 额度不足不是瞬时抖动：积分要等签到/周期重置才会回来，所以默认冷却一小时，
-		// 而不是每几分钟对着一个必然失败的点一次。
+		// 真实请求明确拒绝额度后才进入长冷却，等待签到或后续探测恢复。
 		reason, duration = "usage_limit", traeCNQuotaCooldown()
 		if account != nil && account.TraeCNCreditsState() == auth.TraeCNCreditsStateWorkOnly {
 			// 唯一例外：Code 池见底但 Work 池还有额度，账号立刻可用，只做换池冷却。
 			reason, duration = "usage_limit", traeCNWorkPoolSwitchCooldown
+			switchPool = true
 		}
 	}
 	hint := parseRetryAfterHeaderAt(firstGJSONString(payload, "error.retry_after", "response.error.retry_after", "response.status_details.error.retry_after", "retry_after"), now)
@@ -143,12 +144,12 @@ func applyTraeCNLimitCooldown(store *auth.Store, account *auth.Account, payload 
 	if resp != nil {
 		hint = max(hint, parseRetryAfterHeaderAt(resp.Header.Get("Retry-After"), now))
 	}
-	if hint > 0 {
+	if hint > 0 && !switchPool {
 		duration = min(hint, 24*time.Hour)
 	}
 	if account != nil {
 		account.Mu().RLock()
-		if account.CooldownReason == "rate_limited" && account.CooldownUtil.After(now.Add(duration)) {
+		if !switchPool && account.CooldownReason == "rate_limited" && account.CooldownUtil.After(now.Add(duration)) {
 			duration = account.CooldownUtil.Sub(now)
 		}
 		account.Mu().RUnlock()
@@ -172,7 +173,7 @@ const (
 	traeCNQuotaCooldownEnv     = "TRAECN_QUOTA_COOLDOWN_MINUTES"
 )
 
-// traeCNQuotaCooldown 允许运维调整额度不足的冷却时长（分钟，5–1440，默认 60）。
+// traeCNQuotaCooldown 允许运维调整额度不足的冷却时长（分钟，5–1440，默认 1440）。
 func traeCNQuotaCooldown() time.Duration {
 	raw := strings.TrimSpace(os.Getenv(traeCNQuotaCooldownEnv))
 	if raw == "" {

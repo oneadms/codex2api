@@ -69,18 +69,19 @@ export async function readOperationSSE(
   let buffer = "";
   for (;;) {
     const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+    buffer += decoder.decode(value, { stream: !done });
     const lines = buffer.split("\n");
-    buffer = lines.pop() ?? "";
+    // 流结束时也处理末尾未换行的事件，避免丢失完成状态。
+    buffer = done ? "" : (lines.pop() ?? "");
     for (const line of lines) {
-      if (!line.startsWith("data: ")) continue;
+      if (!line.startsWith("data:")) continue;
       try {
-        onEvent(JSON.parse(line.slice(6)) as BatchOperationEvent);
+        onEvent(JSON.parse(line.slice(5)) as BatchOperationEvent);
       } catch {
         /* 忽略格式异常的进度帧 */
       }
     }
+    if (done) break;
   }
 }
 
@@ -315,16 +316,21 @@ export function useOperationProgress(
       title: string,
     ): Promise<BatchOperationEvent | null> => {
       let finalEvent: BatchOperationEvent | null = null;
-      const res = await postAdminSSE(path, body);
-      await readOperationSSE(res, (event) => {
-        applyOperationProgressEvent(title, event);
-        if (event.type === "complete") {
-          finalEvent = event;
-        }
-      });
-      return finalEvent;
+      try {
+        const res = await postAdminSSE(path, body);
+        await readOperationSSE(res, (event) => {
+          applyOperationProgressEvent(title, event);
+          if (event.type === "complete") {
+            finalEvent = event;
+          }
+        });
+        return finalEvent;
+      } finally {
+        // 完成、断流或报错时一并取消待刷新的进度，结果详情独立保留。
+        closeOperationProgress();
+      }
     },
-    [applyOperationProgressEvent],
+    [applyOperationProgressEvent, closeOperationProgress],
   );
 
   return {

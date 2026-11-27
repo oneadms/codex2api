@@ -28,6 +28,8 @@ func TestTraeCNAccessTypeFollowsPoolMode(t *testing.T) {
 		{"auto_switches_when_code_drained", auth.TraeCNCreditsPoolAuto, auth.TraeCNCreditsBalance{CodeRemaining: 0, WorkRemaining: 2000, ObservedAt: now}, auth.TraeCNWorkAccessType},
 		{"auto_keeps_code_when_code_left", auth.TraeCNCreditsPoolAuto, auth.TraeCNCreditsBalance{CodeRemaining: 12.5, WorkRemaining: 2000, ObservedAt: now}, 0},
 		{"auto_keeps_code_without_work_credits", auth.TraeCNCreditsPoolAuto, auth.TraeCNCreditsBalance{CodeRemaining: 0, WorkRemaining: 0, ObservedAt: now}, 0},
+		{"auto_uses_known_work_when_code_unknown", auth.TraeCNCreditsPoolAuto, auth.TraeCNCreditsBalance{CodeUnknown: true, WorkRemaining: 42, ObservedAt: now}, auth.TraeCNWorkAccessType},
+		{"auto_does_not_use_unknown_work", auth.TraeCNCreditsPoolAuto, auth.TraeCNCreditsBalance{WorkUnknown: true, WorkRemaining: 42, ObservedAt: now}, 0},
 		{"auto_ignores_stale_state", auth.TraeCNCreditsPoolAuto, auth.TraeCNCreditsBalance{CodeRemaining: 0, WorkRemaining: 2000, ObservedAt: now.Add(-30 * time.Minute)}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -40,6 +42,17 @@ func TestTraeCNAccessTypeFollowsPoolMode(t *testing.T) {
 				t.Fatalf("traeCNAccessTypeForAccount = %d, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestTraeCNWorkPoolSwitchReplacesOldQuotaCooldown(t *testing.T) {
+	account := traeCNProbeTestAccount(auth.TraeCNCreditsPoolAuto)
+	store := newTraeCNProbeTestStore(t, account)
+	store.MarkCooldownWithError(account, 24*time.Hour, "rate_limited", "额度不足")
+	account.SetTraeCNCreditsBalanceFromPools(0, 2000, time.Now())
+	decision := applyTraeCNLimitCooldown(store, account, []byte(traeCNCanonicalQuotaPayload), nil)
+	if decision.Cooldown != traeCNWorkPoolSwitchCooldown || time.Until(account.CooldownUtil) > traeCNWorkPoolSwitchCooldown {
+		t.Fatalf("usable Work pool must replace the old quota cooldown: %+v", decision)
 	}
 }
 

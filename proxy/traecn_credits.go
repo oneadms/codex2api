@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log"
 	"math"
 	"net/http"
 	"os"
@@ -90,82 +89,118 @@ func traeCNCreditsPoolLabel(kind string) string {
 // QueryTraeCNCredits 查询积分，令牌与出口沿用账号配置。查询成功后会把两个端点的
 // 剩余量写回账号，供推理请求决定走哪个积分池。
 func QueryTraeCNCredits(ctx context.Context, store *auth.Store, account *auth.Account) (TraeCNCreditsSnapshot, error) {
-	return queryTraeCNCredits(ctx, store, account, TraeCNCheckinHost)
+	return queryTraeCNCredits(ctx, store, account, TraeCNCheckinHost, "")
 }
 
-func queryTraeCNCredits(ctx context.Context, store *auth.Store, account *auth.Account, host string) (TraeCNCreditsSnapshot, error) {
+func queryTraeCNCredits(ctx context.Context, store *auth.Store, account *auth.Account, host, proxyOverride string) (TraeCNCreditsSnapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx = withTraeCNResinContext(ctx)
+	snapshot, err := fetchTraeCNCredits(ctx, store, account, host, proxyOverride)
+	if err == nil {
+		reconcileTraeCNCredits(ctx, store, account, snapshot, proxyOverride)
+	}
+	return snapshot, err
+}
+
+func fetchTraeCNCredits(ctx context.Context, store *auth.Store, account *auth.Account, host, proxyOverride string) (TraeCNCreditsSnapshot, error) {
 	if account == nil || !account.IsTraeCNAPI() {
 		return TraeCNCreditsSnapshot{}, fmt.Errorf("Trae CN 账号不可用")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	request, err := newTraeCNCreditsRequest(ctx, store, account, host)
+	request, err := newTraeCNCreditsRequest(ctx, store, account, host, proxyOverride)
 	if err != nil {
 		return TraeCNCreditsSnapshot{}, err
 	}
 	// 默认按 Work 侧（req_source=2）取全集：它包含 IDE 侧看得见的通用包和 IDE 侧
 	// 看不到的 Work 专属包。上游拒绝该视角时退回 IDE 侧，至少拿到 Code 池。
-	raw, err := request.fetch(ctx, traeCNCreditsWorkReqSource)
-	workScope := err == nil
-	if err != nil {
+	workScope := !TraeCNCreditsWorkPoolDisabled()
+	reqSource := traeCNCreditsCodeReqSource
+	if workScope {
+		reqSource = traeCNCreditsWorkReqSource
+	}
+	raw, err := request.fetch(ctx, reqSource)
+	if err != nil && workScope {
+		workScope = false
 		raw, err = request.fetch(ctx, traeCNCreditsCodeReqSource)
-		if err != nil {
-			return TraeCNCreditsSnapshot{}, err
-		}
+	}
+	if err != nil {
+		return TraeCNCreditsSnapshot{}, err
 	}
 	snapshot, err := parseTraeCNCredits(raw, time.Now())
 	if err != nil {
 		return TraeCNCreditsSnapshot{}, err
 	}
-	if !workScope && !TraeCNCreditsWorkPoolDisabled() {
+	if !workScope {
 		// IDE 视角拿不到 Work 专属包，明确标注而不是给出 0 余额。
-		snapshot.Pools = append(snapshot.Pools, TraeCNCreditsPool{
-			Kind:  TraeCNCreditsPoolWork,
-			Error: "上游未返回 Work 侧权益",
-		})
+		for index := range snapshot.Pools {
+			if snapshot.Pools[index].Kind == TraeCNCreditsPoolWork {
+				snapshot.Pools[index] = TraeCNCreditsPool{Kind: TraeCNCreditsPoolWork, Error: "上游未返回 Work 侧权益"}
+			}
+		}
 	}
-	recordTraeCNCreditsBalance(account, snapshot)
-	liftTraeCNCreditsCooldown(store, account)
 	return snapshot, nil
 }
 
-// liftTraeCNCreditsCooldown 在额度恢复后立刻解冻账号：额度不足的冷却默认一小时，
-// 如果管理台的余额查询已经看到积分回来了，就不该再等满一小时。
-// 只解冻长冷却（额度不足），短限流冷却让它自然到期，避免提前解冻后又被上游拒。
-func liftTraeCNCreditsCooldown(store *auth.Store, account *auth.Account) {
+// liftTraeCNCreditsCooldown 只释放额度耗尽导致的停调度，不按冷却时长推断原因。
+func liftTraeCNCreditsCooldown(store *auth.Store, account *auth.Account, snapshot TraeCNCreditsSnapshot) bool {
 	if store == nil || account == nil {
-		return
+		return false
 	}
+	kind := TraeCNCreditsPoolCode
 	switch account.TraeCNCreditsState() {
-	case auth.TraeCNCreditsStateOK, auth.TraeCNCreditsStateWorkOnly:
+	case auth.TraeCNCreditsStateOK:
+	case auth.TraeCNCreditsStateWorkOnly:
+		kind = TraeCNCreditsPoolWork
 	default:
-		return
+		return false
 	}
-	account.Mu().RLock()
-	cooling := account.Status == auth.StatusCooldown
-	remaining := time.Until(account.CooldownUtil)
-	account.Mu().RUnlock()
-	if !cooling || remaining < 5*time.Minute {
-		return
+	observedAt := account.TraeCNCreditsBalance().ObservedAt
+	if pool, ok := snapshot.Pool(kind); ok && pool.Error == "" && pool.Remaining > 0 && !pool.UpdatedAt.IsZero() {
+		observedAt = pool.UpdatedAt
 	}
-	store.ClearCooldown(account)
-	log.Printf("[TRAECN] stage=credits_recovered account=%d remaining_seconds=%d action=clear_cooldown", account.ID(), int(remaining/time.Second))
+	return clearTraeCNQuotaBlock(store, account, observedAt)
 }
 
 // recordTraeCNCreditsBalance 把查到的两个池剩余量写进账号，推理请求据此选端点。
-func recordTraeCNCreditsBalance(account *auth.Account, snapshot TraeCNCreditsSnapshot) {
+func recordTraeCNCreditsBalance(account *auth.Account, snapshot TraeCNCreditsSnapshot) string {
 	if account == nil {
-		return
+		return auth.TraeCNCreditsStateUnknown
 	}
 	codePool, codeOK := snapshot.Pool(TraeCNCreditsPoolCode)
 	workPool, workOK := snapshot.Pool(TraeCNCreditsPoolWork)
-	// 两个池都要有真实结果才写回：只拿到 IDE 侧时把 Work 记成 0，会让 auto 在账号
-	// 其实有 Work 额度时永远不切池。
-	if !codeOK || codePool.Error != "" || !workOK || workPool.Error != "" {
-		return
+	balance := auth.TraeCNCreditsBalance{CodeUnknown: true, WorkUnknown: true}
+	if codeOK && codePool.Error == "" && !codePool.UpdatedAt.IsZero() {
+		balance.CodeRemaining, balance.CodeUnknown = codePool.Remaining, false
+		balance.ObservedAt = codePool.UpdatedAt
 	}
-	account.SetTraeCNCreditsBalanceFromPools(codePool.Remaining, workPool.Remaining, codePool.UpdatedAt)
+	if workOK && workPool.Error == "" && !workPool.UpdatedAt.IsZero() {
+		balance.WorkRemaining, balance.WorkUnknown = workPool.Remaining, false
+		if balance.ObservedAt.IsZero() || workPool.UpdatedAt.Before(balance.ObservedAt) {
+			balance.ObservedAt = workPool.UpdatedAt
+		}
+	}
+	// 单池查询失败时沿用另一来源仍有效的余额，但不能借本次查询延长旧余额的有效期。
+	previous := account.TraeCNCreditsBalance()
+	if previous.Known(time.Now()) {
+		reused := false
+		if balance.CodeUnknown && !previous.CodeUnknown {
+			balance.CodeRemaining, balance.CodeUnknown = previous.CodeRemaining, false
+			reused = true
+		}
+		if balance.WorkUnknown && !previous.WorkUnknown {
+			balance.WorkRemaining, balance.WorkUnknown = previous.WorkRemaining, false
+			reused = true
+		}
+		if reused && (balance.ObservedAt.IsZero() || previous.ObservedAt.Before(balance.ObservedAt)) {
+			balance.ObservedAt = previous.ObservedAt
+		}
+	}
+	account.SetTraeCNCreditsBalance(balance)
+	return auth.TraeCNCreditsStateFor(account.TraeCNCreditsPoolMode(), balance, time.Now())
 }
 
 // traeCNCreditsRequest 固化一次查询的令牌、出口与端点。
@@ -175,11 +210,14 @@ type traeCNCreditsRequest struct {
 	egress      CodexEgress
 }
 
-func newTraeCNCreditsRequest(ctx context.Context, store *auth.Store, account *auth.Account, host string) (traeCNCreditsRequest, error) {
+func newTraeCNCreditsRequest(ctx context.Context, store *auth.Store, account *auth.Account, host, proxyOverride string) (traeCNCreditsRequest, error) {
 	ctx = withTraeCNResinContext(ctx)
-	account.Mu().RLock()
-	proxyURL := strings.TrimSpace(account.ProxyURL)
-	account.Mu().RUnlock()
+	proxyURL := strings.TrimSpace(proxyOverride)
+	if proxyURL == "" {
+		account.Mu().RLock()
+		proxyURL = strings.TrimSpace(account.ProxyURL)
+		account.Mu().RUnlock()
+	}
 	var err error
 	if store != nil {
 		err = store.EnsureTraeCNAccountWithProxy(ctx, account, proxyURL)
@@ -290,10 +328,9 @@ func parseTraeCNCredits(raw []byte, now time.Time) (TraeCNCreditsSnapshot, error
 	}
 	snapshot := TraeCNCreditsSnapshot{}
 	for _, kind := range []string{TraeCNCreditsPoolCode, TraeCNCreditsPoolWork} {
-		bucket, ok := totals[kind]
-		if !ok {
-			continue
-		}
+		// 全集查询没有返回某个端点的积分包，表示该端点没有可用权益。
+		// IDE 视角的 Work 池由调用方单独标记为未知。
+		bucket := totals[kind]
 		pool := TraeCNCreditsPool{
 			Kind:      kind,
 			Total:     bucket.total,
@@ -301,7 +338,9 @@ func parseTraeCNCredits(raw []byte, now time.Time) (TraeCNCreditsSnapshot, error
 			Remaining: math.Max(0, bucket.total-bucket.used),
 			UpdatedAt: now.UTC(),
 		}
-		pool.UsedPercent = math.Min(100, bucket.used/bucket.total*100)
+		if bucket.total > 0 {
+			pool.UsedPercent = math.Min(100, bucket.used/bucket.total*100)
+		}
 		snapshot.Pools = append(snapshot.Pools, pool)
 	}
 	return snapshot, nil

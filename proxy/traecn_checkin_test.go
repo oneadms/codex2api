@@ -64,7 +64,7 @@ func TestTraeCNCheckinDueRespectsDayRecordAndTargetTime(t *testing.T) {
 
 // 未签到 → 领取一次 → 复读状态拿到积分；不重复领取。
 func TestRunTraeCNCheckinClaimsOnceWhenNotCheckedIn(t *testing.T) {
-	var claimCalls, statusCalls atomic.Int32
+	var claimCalls, statusCalls, creditsCalls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -81,6 +81,9 @@ func TestRunTraeCNCheckinClaimsOnceWhenNotCheckedIn(t *testing.T) {
 				t.Errorf("缺少市场客户端头: %q", got)
 			}
 			io.WriteString(w, `{"code":0,"message":"success"}`)
+		case traeCNCreditsUsagePath:
+			creditsCalls.Add(1)
+			io.WriteString(w, traeCNCreditsCodeRecoveryFixture)
 		default:
 			http.NotFound(w, r)
 		}
@@ -98,8 +101,8 @@ func TestRunTraeCNCheckinClaimsOnceWhenNotCheckedIn(t *testing.T) {
 	if outcome.Status.Credits != 150 || outcome.Status.Extra != 50 {
 		t.Fatalf("积分未刷新: %+v", outcome.Status)
 	}
-	if claimCalls.Load() != 1 || statusCalls.Load() != 2 {
-		t.Fatalf("claim=%d status=%d, want 1/2", claimCalls.Load(), statusCalls.Load())
+	if claimCalls.Load() != 1 || statusCalls.Load() != 2 || creditsCalls.Load() != 1 {
+		t.Fatalf("claim=%d status=%d credits=%d, want 1/2/1", claimCalls.Load(), statusCalls.Load(), creditsCalls.Load())
 	}
 }
 
@@ -114,9 +117,14 @@ func TestRunTraeCNCheckinSkipsClaimWhenAlreadyCheckedInOrDisabled(t *testing.T) 
 		{name: "disabled", status: `{"checked_in":false,"code":0,"enable":false}`, wantSkip: "disabled"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var claimCalls atomic.Int32
+			var claimCalls, creditsCalls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == traeCNCreditsUsagePath {
+					creditsCalls.Add(1)
+					io.WriteString(w, traeCNCreditsCodeRecoveryFixture)
+					return
+				}
 				if r.URL.Path == traeCNCheckinClaimPath {
 					claimCalls.Add(1)
 					io.WriteString(w, `{"code":0,"message":"success"}`)
@@ -135,6 +143,9 @@ func TestRunTraeCNCheckinSkipsClaimWhenAlreadyCheckedInOrDisabled(t *testing.T) 
 			}
 			if outcome.Skipped != tc.wantSkip || outcome.Claimed {
 				t.Fatalf("outcome = %+v, want skip=%s", outcome, tc.wantSkip)
+			}
+			if got := creditsCalls.Load(); (tc.wantSkip == "already" && got != 1) || (tc.wantSkip == "disabled" && got != 0) {
+				t.Fatalf("unexpected credit queries: %d", got)
 			}
 		})
 	}

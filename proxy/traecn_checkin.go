@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -110,7 +111,7 @@ func (o traeCNCheckinOutcome) Message() string {
 	}
 }
 
-// RunTraeCNCheckin 查询签到状态并在需要时领取，然后重新读取状态以拿到最新积分。
+// RunTraeCNCheckin 查询并领取签到奖励，再探测实际可用额度以恢复调度。
 func RunTraeCNCheckin(ctx context.Context, store *auth.Store, account *auth.Account, proxyOverride string) (traeCNCheckinOutcome, error) {
 	return runTraeCNCheckin(ctx, store, account, proxyOverride, TraeCNCheckinHost)
 }
@@ -156,6 +157,16 @@ func runTraeCNCheckin(ctx context.Context, store *auth.Store, account *auth.Acco
 	if host == "" {
 		host = TraeCNCheckinHost
 	}
+	defer func() {
+		if !outcome.Claimed && !outcome.CheckedIn {
+			return
+		}
+		// 签到奖励数不等于可用余额；今日已签也要探测，允许恢复此前耗尽的账号。
+		// 查询失败保留签到成功结果，后续仍由额度探针继续确认。
+		if _, probeErr := queryTraeCNCredits(ctx, store, account, host, proxyOverride); probeErr != nil {
+			log.Printf("[traecn-checkin] account=%d result=credits_query_failed error=%q", account.ID(), probeErr.Error())
+		}
+	}()
 	post := func(path string) (gjson.Result, error) {
 		requestCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()

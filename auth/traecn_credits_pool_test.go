@@ -26,6 +26,11 @@ func TestTraeCNCreditsStateFor(t *testing.T) {
 		{"unknown_without_snapshot", TraeCNCreditsPoolAuto, TraeCNCreditsBalance{}, TraeCNCreditsStateUnknown},
 		{"unknown_when_stale", TraeCNCreditsPoolAuto, TraeCNCreditsBalance{ObservedAt: now.Add(-30 * time.Minute)}, TraeCNCreditsStateUnknown},
 		{"unknown_mode_falls_back_to_auto", "weird", fresh(0, 2000), TraeCNCreditsStateWorkOnly},
+		{"partial_code_recovers_auto", TraeCNCreditsPoolAuto, TraeCNCreditsBalance{CodeRemaining: 125, WorkUnknown: true, ObservedAt: now}, TraeCNCreditsStateOK},
+		{"partial_code_does_not_exhaust_auto", TraeCNCreditsPoolAuto, TraeCNCreditsBalance{WorkUnknown: true, ObservedAt: now}, TraeCNCreditsStateUnknown},
+		{"partial_code_exhausts_code_mode", TraeCNCreditsPoolCode, TraeCNCreditsBalance{WorkUnknown: true, ObservedAt: now}, TraeCNCreditsStateExhausted},
+		{"partial_code_cannot_recover_work", TraeCNCreditsPoolWork, TraeCNCreditsBalance{CodeRemaining: 125, WorkUnknown: true, ObservedAt: now}, TraeCNCreditsStateUnknown},
+		{"partial_work_recovers_auto", TraeCNCreditsPoolAuto, TraeCNCreditsBalance{CodeUnknown: true, WorkRemaining: 125, ObservedAt: now}, TraeCNCreditsStateWorkOnly},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := TraeCNCreditsStateFor(tc.mode, tc.balance, now); got != tc.want {

@@ -621,7 +621,8 @@ func (h *Handler) traeCNCheckinProgress(
 func (h *Handler) runTraeCNBatchCheckin(ctx context.Context, tasks []traeCNCheckinTask, onProgress func(batchOperationEvent)) (int64, int64) {
 	total := len(tasks)
 	var success, failed int64
-	completed := make(chan struct{}, total)
+	var completed int
+	var progressMu sync.Mutex
 	sem := make(chan struct{}, 3)
 	var wg sync.WaitGroup
 
@@ -629,6 +630,7 @@ func (h *Handler) runTraeCNBatchCheckin(ctx context.Context, tasks []traeCNCheck
 		wg.Add(1)
 		go func(task traeCNCheckinTask) {
 			defer wg.Done()
+			sem <- struct{}{}
 			defer func() { <-sem }()
 
 			// 单账号签到上限 60 秒，超时或失败都不影响其它账号。
@@ -656,14 +658,16 @@ func (h *Handler) runTraeCNBatchCheckin(ctx context.Context, tasks []traeCNCheck
 				log.Printf("[traecn-checkin] 账号 %d 批量签到失败（出口 %s）: %v", task.dbID, outcome.Egress, checkinErr)
 			}
 
-			// 计数先落定再发进度，前端每次收到事件时汇总值一定是一致的。
+			// 串行更新计数并发送进度，保证汇总一致且 SSE 写入不会交错。
+			progressMu.Lock()
 			if status == "success" {
 				success++
 			} else {
 				failed++
 			}
-			completed <- struct{}{}
-			h.traeCNCheckinProgress(onProgress, task, len(completed), total, success, failed, status, snapshot.Result)
+			completed++
+			h.traeCNCheckinProgress(onProgress, task, completed, total, success, failed, status, snapshot.Result)
+			progressMu.Unlock()
 		}(task)
 	}
 	wg.Wait()

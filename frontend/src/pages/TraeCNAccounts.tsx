@@ -1348,14 +1348,15 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
         ids ? { ids } : { selector: currentTraeCNSelector },
         t("accounts.batchTestProgressTitle"),
       );
+      if (!result) throw new Error(t("accounts.connectionEndedUnexpectedly"));
       showToast(
         t("accounts.batchTestDone", {
-          success: result?.success ?? 0,
-          banned: result?.banned ?? 0,
-          rateLimited: result?.rate_limited ?? 0,
-          failed: result?.failed ?? 0,
+          success: result.success ?? 0,
+          banned: result.banned ?? 0,
+          rateLimited: result.rate_limited ?? 0,
+          failed: result.failed ?? 0,
         }),
-        result?.failed || result?.banned || result?.rate_limited ? "warning" : "success",
+        result.failed || result.banned || result.rate_limited ? "warning" : "success",
       );
       await reload(true);
     } catch (testError) {
@@ -1404,9 +1405,10 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
         scope ? { ids: scope } : { selector: currentTraeCNSelector },
         t("traecn.batchCheckinProgressTitle"),
       );
+      if (!result) throw new Error(t("accounts.connectionEndedUnexpectedly"));
       showToast(
-        t("traecn.batchCheckinDone", { success: result?.success ?? 0, failed: result?.failed ?? 0 }),
-        result?.failed ? "warning" : "success",
+        t("traecn.batchCheckinDone", { success: result.success ?? 0, failed: result.failed ?? 0 }),
+        result.failed ? "warning" : "success",
       );
       await reload(true);
     } catch (checkinError) {

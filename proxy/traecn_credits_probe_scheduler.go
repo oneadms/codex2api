@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/codex2api/auth"
@@ -16,10 +17,8 @@ import (
 )
 
 // Trae CN 额度不足的账号不按分钟级反复试探：上游回 4008 时直接按限流处理（默认冷却
-// 到下一次日探针），每天固定时段用一次便宜的积分查询确认额度是否恢复，恢复了才解冻。
-//
-// 用积分查询而不是发一次推理请求：额度不足的根因就是积分，查积分能直接回答
-// “额度回来了吗”，而且不消耗账号积分、不需要模型目录。
+// 到下一次日探针）。每日先查询积分，余额不足时再用真实请求确认，避免查询误判
+// 把实际可用的账号一直挡在调度池外。
 const (
 	traeCNCreditsProbeDisableEnv  = "TRAECN_CREDITS_PROBE_DISABLED"
 	traeCNCreditsProbeSaltEnv     = "TRAECN_CREDITS_PROBE_SALT"
@@ -146,31 +145,43 @@ func traeCNCreditsProbeDue(account *auth.Account, day string, now, midnight time
 	return !now.Before(target)
 }
 
-// traeCNAccountNeedsCreditsProbe 报告账号是否正处于“被挡住”的状态：只有这类账号
-// 需要日探针确认额度是否恢复；正常可用或管理员手动停用的账号都不探。
+// traeCNAccountNeedsCreditsProbe 只识别额度耗尽导致的停调度，普通限流、鉴权错误
+// 和管理员停用不能靠余额恢复来解除。
 func traeCNAccountNeedsCreditsProbe(account *auth.Account) bool {
 	if account == nil {
 		return false
 	}
 	account.Mu().RLock()
 	defer account.Mu().RUnlock()
-	if account.Disabled != 0 {
+	if atomic.LoadInt32(&account.Disabled) != 0 {
 		return false
 	}
 	switch account.Status {
-	case auth.StatusCooldown, auth.StatusError:
-		return true
+	case auth.StatusCooldown:
+		switch account.CooldownReason {
+		case "usage_limit", "usage_limited":
+			return true
+		case "rate_limited":
+		default:
+			return false
+		}
+	case auth.StatusError:
+	default:
+		return false
 	}
-	return false
+	return traeCNLimitKind(account.ErrorMsg, account.ErrorMsg) == "usage_limit" ||
+		strings.Contains(account.ErrorMsg, "积分不足") || strings.Contains(account.ErrorMsg, "额度不足")
 }
 
 type traeCNCreditsProbeQuery func(context.Context, *auth.Account) (TraeCNCreditsSnapshot, error)
 
-// runTraeCNCreditsProbeForAccount 执行一次额度探针：查到可用额度就解冻，
-// 仍然不足就把冷却续到下一次日探针。
+// runTraeCNCreditsProbeForAccount 执行一次额度探针：有余额即恢复；余额不足时
+// 交给真实请求确认，只有明确额度耗尽才续冷却。
 func runTraeCNCreditsProbeForAccount(ctx context.Context, store *auth.Store, db *database.DB, account *auth.Account, day, host string) {
+	traeCNCreditsProbeRecordAttempt(account.DBID, day)
+	ctx = withTraeCNResinContext(ctx)
 	runTraeCNCreditsProbe(ctx, store, db, account, func(probeCtx context.Context, target *auth.Account) (TraeCNCreditsSnapshot, error) {
-		return queryTraeCNCredits(probeCtx, store, target, host)
+		return fetchTraeCNCredits(probeCtx, store, target, host, "")
 	})
 }
 
@@ -182,37 +193,27 @@ func runTraeCNCreditsProbe(ctx context.Context, store *auth.Store, db *database.
 	defer cancel()
 	snapshot, err := query(attemptCtx, account)
 	if err != nil {
-		// 上游/网络问题不当作“额度恢复”，也不延长冷却：明天同一时刻再探。
+		// 上游/网络问题不当作“额度恢复”，也不延长冷却；当天可在次数限制内重试。
 		log.Printf("[traecn-credits-probe] account=%d result=query_failed error=%q", account.ID(), err.Error())
 		if db != nil {
 			db.InsertAccountEventAsync(account.DBID, "traecn_credits_probe_failed", err.Error())
 		}
 		return
 	}
-	// 把这次查到的余额写回账号，再据此判断能否解冻（真实查询也会写一遍，幂等）。
-	recordTraeCNCreditsBalance(account, snapshot)
-	state := account.TraeCNCreditsState()
-	if state == auth.TraeCNCreditsStateOK || state == auth.TraeCNCreditsStateWorkOnly {
-		if store != nil {
-			store.ClearCooldown(account)
-		}
+	result := reconcileTraeCNCredits(attemptCtx, store, account, snapshot, "")
+	if result == "recovered" {
 		code, _ := snapshot.Pool(TraeCNCreditsPoolCode)
 		work, _ := snapshot.Pool(TraeCNCreditsPoolWork)
-		log.Printf("[traecn-credits-probe] account=%d result=recovered state=%s code_remaining=%.2f work_remaining=%.2f",
-			account.ID(), state, code.Remaining, work.Remaining)
+		log.Printf("[traecn-credits-probe] account=%d result=recovered code_remaining=%.2f work_remaining=%.2f",
+			account.ID(), code.Remaining, work.Remaining)
 		if db != nil {
 			db.InsertAccountEventAsync(account.DBID, "traecn_credits_probe_recovered",
-				fmt.Sprintf("额度已恢复（Code 剩余 %.2f，Work 剩余 %.2f）", code.Remaining, work.Remaining))
+				"额度探测通过，已恢复调度")
 		}
 		return
 	}
-	// 仍然没有可用额度：冷却续到下一次日探针，不再按分钟级反复试探。
-	if store != nil {
-		store.MarkCooldownWithError(account, traeCNCreditsProbeWindow, "rate_limited", "Trae CN 积分不足，等待每日探针确认恢复")
-	}
-	log.Printf("[traecn-credits-probe] account=%d result=still_exhausted state=%s cooldown_hours=%.1f",
-		account.ID(), state, traeCNCreditsProbeWindow.Hours())
-	if db != nil {
-		db.InsertAccountEventAsync(account.DBID, "traecn_credits_probe_exhausted", "积分仍不足，等待下一次日探针")
+	log.Printf("[traecn-credits-probe] account=%d result=%s", account.ID(), result)
+	if db != nil && result == "still_exhausted" {
+		db.InsertAccountEventAsync(account.DBID, "traecn_credits_probe_exhausted", "真实请求确认积分不足，等待后续探测恢复")
 	}
 }

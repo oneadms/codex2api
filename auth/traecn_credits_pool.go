@@ -53,6 +53,9 @@ type TraeCNCreditsBalance struct {
 	CodeRemaining float64
 	WorkRemaining float64
 	ObservedAt    time.Time
+	// 单池查询失败时保留未知状态，不能把未返回的余额当成 0。
+	CodeUnknown bool
+	WorkUnknown bool
 }
 
 // Known 报告这份余额是否还在有效期内。
@@ -91,8 +94,8 @@ func (a *Account) SetTraeCNCreditsBalanceFromPools(codeRemaining, workRemaining 
 
 // TraeCNShouldUseWorkPool 判断这次推理请求是否走 Work 端点（access_type=1）。
 //
-// auto（默认）只在明确知道 IDE 池已经见底、Work 池还有额度时才切换：余额快照过期
-// 就回到 IDE 池，避免上游补满额度后还继续扣 Work 积分。
+// auto（默认）在 IDE 池耗尽或未知、且 Work 池有明确余额时切换；快照过期就回到
+// IDE 池，避免上游补满额度后还继续扣 Work 积分。
 func (a *Account) TraeCNShouldUseWorkPool() bool {
 	return TraeCNShouldUseWorkPool(a.TraeCNCreditsPoolMode(), a.TraeCNCreditsBalance(), time.Now())
 }
@@ -108,7 +111,7 @@ func TraeCNShouldUseWorkPool(mode string, balance TraeCNCreditsBalance, now time
 		if !balance.Known(now) {
 			return false
 		}
-		return balance.CodeRemaining <= 0 && balance.WorkRemaining > 0
+		return (balance.CodeUnknown || balance.CodeRemaining <= 0) && !balance.WorkUnknown && balance.WorkRemaining > 0
 	}
 }
 
@@ -125,7 +128,7 @@ const (
 //   - ok：Code 池还有额度（Work 池有没有都无所谓）；
 //   - work_only：Code 池用尽，但 auto/work 模式还能用 Work 池；
 //   - exhausted：可用的池都为 0，请求会被上游回 4008；
-//   - unknown：快照过期或从没查到过，不做判断。
+//   - unknown：快照过期，或仍有可选积分池余额未知，不能确认耗尽。
 func (a *Account) TraeCNCreditsState() string {
 	if a == nil {
 		return TraeCNCreditsStateUnknown
@@ -139,13 +142,16 @@ func TraeCNCreditsStateFor(mode string, balance TraeCNCreditsBalance, now time.T
 		return TraeCNCreditsStateUnknown
 	}
 	mode = NormalizeTraeCNCreditsPoolMode(mode)
-	codeUsable := balance.CodeRemaining > 0 && mode != TraeCNCreditsPoolWork
-	workUsable := balance.WorkRemaining > 0 && mode != TraeCNCreditsPoolCode
+	codeUsable := !balance.CodeUnknown && balance.CodeRemaining > 0 && mode != TraeCNCreditsPoolWork
+	workUsable := !balance.WorkUnknown && balance.WorkRemaining > 0 && mode != TraeCNCreditsPoolCode
 	switch {
 	case codeUsable:
 		return TraeCNCreditsStateOK
 	case workUsable:
 		return TraeCNCreditsStateWorkOnly
+	case balance.CodeUnknown && mode != TraeCNCreditsPoolWork,
+		balance.WorkUnknown && mode != TraeCNCreditsPoolCode:
+		return TraeCNCreditsStateUnknown
 	default:
 		return TraeCNCreditsStateExhausted
 	}

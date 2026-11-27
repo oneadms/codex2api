@@ -23,7 +23,7 @@ func TestRunTraeCNCheckinRoutesThroughResin(t *testing.T) {
 		{name: "selected_platform", platform: "p2", wantPlatform: "p2", proxyOverride: "http://127.0.0.1:1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var statusCalls, claimCalls atomic.Int32
+			var statusCalls, claimCalls, creditsCalls atomic.Int32
 			prefix := "/lease/" + tc.wantPlatform + "/https/api.trae.cn"
 			resin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodPost || r.Header.Get("X-Resin-Account") != "91306" {
@@ -33,6 +33,11 @@ func TestRunTraeCNCheckinRoutesThroughResin(t *testing.T) {
 					t.Error("Resin 请求缺少签到认证或市场客户端标识")
 				}
 				body, err := io.ReadAll(r.Body)
+				if r.URL.Path == prefix+traeCNCreditsUsagePath {
+					creditsCalls.Add(1)
+					_, _ = io.WriteString(w, traeCNCreditsCodeRecoveryFixture)
+					return
+				}
 				if err != nil || string(body) != `{"req_source":1}` {
 					t.Errorf("签到请求体错误: %s, %v", body, err)
 				}
@@ -63,8 +68,8 @@ func TestRunTraeCNCheckinRoutesThroughResin(t *testing.T) {
 			if !outcome.Claimed || !outcome.CheckedIn || outcome.Status.Credits != 150 || outcome.Status.Extra != 50 || outcome.Egress != "resin" {
 				t.Fatalf("签到结果错误: %+v", outcome)
 			}
-			if statusCalls.Load() != 2 || claimCalls.Load() != 1 {
-				t.Fatalf("status=%d claim=%d，期望 2/1", statusCalls.Load(), claimCalls.Load())
+			if statusCalls.Load() != 2 || claimCalls.Load() != 1 || creditsCalls.Load() != 1 {
+				t.Fatalf("status=%d claim=%d credits=%d，期望 2/1/1", statusCalls.Load(), claimCalls.Load(), creditsCalls.Load())
 			}
 		})
 	}
@@ -103,6 +108,8 @@ func TestRunTraeCNCheckinRefreshKeepsResinSnapshot(t *testing.T) {
 		case prefix + traeCNCheckinClaimPath:
 			claimCalls.Add(1)
 			_, _ = io.WriteString(w, `{"code":0}`)
+		case prefix + traeCNCreditsUsagePath:
+			_, _ = io.WriteString(w, traeCNCreditsCodeRecoveryFixture)
 		default:
 			t.Errorf("请求未保留 Resin 配置快照: %s", r.URL.Path)
 			http.NotFound(w, r)
@@ -180,8 +187,12 @@ func TestRunTraeCNCheckinWithoutResinUsesAccountProxy(t *testing.T) {
 		var proxyCalls atomic.Int32
 		forwardProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			proxyCalls.Add(1)
-			if r.URL.Host != "trae-origin.invalid" || r.URL.Path != traeCNCheckinStatusPath || r.Header.Get("X-Resin-Account") != "" {
+			if r.URL.Host != "trae-origin.invalid" || (r.URL.Path != traeCNCheckinStatusPath && r.URL.Path != traeCNCreditsUsagePath) || r.Header.Get("X-Resin-Account") != "" {
 				t.Errorf("普通代理请求错误: %s, resin-account=%q", r.URL, r.Header.Get("X-Resin-Account"))
+			}
+			if r.URL.Path == traeCNCreditsUsagePath {
+				_, _ = io.WriteString(w, traeCNCreditsCodeRecoveryFixture)
+				return
 			}
 			_, _ = io.WriteString(w, `{"code":0,"checked_in":true,"credits":150}`)
 		}))
@@ -194,7 +205,7 @@ func TestRunTraeCNCheckinWithoutResinUsesAccountProxy(t *testing.T) {
 		ctx := WithResinConfig(t.Context(), nil)
 		outcome, err := runTraeCNCheckin(ctx, nil, account, proxyOverride, "http://trae-origin.invalid")
 		forwardProxy.Close()
-		if err != nil || !outcome.CheckedIn || outcome.Egress != strings.TrimPrefix(forwardProxy.URL, "http://") || proxyCalls.Load() != 1 {
+		if err != nil || !outcome.CheckedIn || outcome.Egress != strings.TrimPrefix(forwardProxy.URL, "http://") || proxyCalls.Load() != 2 {
 			t.Fatalf("普通代理签到结果错误（override=%t）: %+v, %v, calls=%d", override, outcome, err, proxyCalls.Load())
 		}
 	}
@@ -205,8 +216,12 @@ func TestRunTraeCNCheckinTransientAccountUsesDirectRoute(t *testing.T) {
 	var directCalls atomic.Int32
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		directCalls.Add(1)
-		if r.URL.Path != traeCNCheckinStatusPath || r.Header.Get("X-Resin-Account") != "" {
+		if (r.URL.Path != traeCNCheckinStatusPath && r.URL.Path != traeCNCreditsUsagePath) || r.Header.Get("X-Resin-Account") != "" {
 			t.Errorf("临时账号误用了 Resin 身份: %s, %q", r.URL.Path, r.Header.Get("X-Resin-Account"))
+		}
+		if r.URL.Path == traeCNCreditsUsagePath {
+			_, _ = io.WriteString(w, traeCNCreditsCodeRecoveryFixture)
+			return
 		}
 		_, _ = io.WriteString(w, `{"code":0,"checked_in":true,"credits":150}`)
 	}))
@@ -214,7 +229,7 @@ func TestRunTraeCNCheckinTransientAccountUsesDirectRoute(t *testing.T) {
 	ctx := WithResinConfig(t.Context(), &ResinConfig{BaseURL: "http://127.0.0.1:1/lease", PlatformName: "p1"})
 	account := &auth.Account{UpstreamType: auth.UpstreamTraeCN, AccessToken: "AT", ExpiresAt: time.Now().Add(time.Hour)}
 	outcome, err := runTraeCNCheckin(ctx, nil, account, "", origin.URL)
-	if err != nil || !outcome.CheckedIn || outcome.Egress != "none" || directCalls.Load() != 1 {
+	if err != nil || !outcome.CheckedIn || outcome.Egress != "none" || directCalls.Load() != 2 {
 		t.Fatalf("临时账号签到结果错误: %+v, %v, calls=%d", outcome, err, directCalls.Load())
 	}
 }

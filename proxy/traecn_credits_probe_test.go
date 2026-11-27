@@ -3,6 +3,9 @@ package proxy
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -35,6 +38,8 @@ func TestTraeCNCreditsProbeDue(t *testing.T) {
 		account.Mu().Lock()
 		account.Status = auth.StatusCooldown
 		account.CooldownUtil = time.Now().Add(traeCNQuotaCooldownDefault)
+		account.CooldownReason = "rate_limited"
+		account.ErrorMsg = "额度不足"
 		account.Mu().Unlock()
 	}
 	markCooled(cooling)
@@ -77,7 +82,7 @@ func TestRunTraeCNCreditsProbeRecoversExhaustedAccount(t *testing.T) {
 	account.SetTraeCNCreditsBalance(auth.TraeCNCreditsBalance{CodeRemaining: 0, WorkRemaining: 0, ObservedAt: now})
 	store.MarkCooldownWithError(account, traeCNQuotaCooldownDefault, "rate_limited", "额度不足")
 
-	recovered, err := parseTraeCNCredits([]byte(traeCNCreditsPacksFixture), now)
+	recovered, err := parseTraeCNCredits([]byte(traeCNCreditsPacksFixture), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +104,15 @@ func TestRunTraeCNCreditsProbeRecoversExhaustedAccount(t *testing.T) {
 func TestRunTraeCNCreditsProbeKeepsExhaustedAccountParked(t *testing.T) {
 	now := time.Now()
 	account := traeCNProbeTestAccount(auth.TraeCNCreditsPoolAuto)
+	account.ExpiresAt = now.Add(time.Hour)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		io.WriteString(w, `{"code":4008,"message":"Your requests have exceeded the quota."}`)
+	}))
+	defer server.Close()
+	account.TraeCNHost = server.URL
 	store := newTraeCNProbeTestStore(t, account)
+	store.MarkCooldownWithError(account, time.Minute, "rate_limited", "额度不足")
 	snapshot, err := parseTraeCNCredits([]byte(traeCNCreditsPacksFixture), now)
 	if err != nil {
 		t.Fatal(err)
@@ -109,7 +122,7 @@ func TestRunTraeCNCreditsProbeKeepsExhaustedAccountParked(t *testing.T) {
 		snapshot.Pools[index].Used = snapshot.Pools[index].Total
 		snapshot.Pools[index].Remaining = 0
 	}
-	runTraeCNCreditsProbe(t.Context(), store, nil, account, func(context.Context, *auth.Account) (TraeCNCreditsSnapshot, error) {
+	runTraeCNCreditsProbe(WithResinConfig(t.Context(), nil), store, nil, account, func(context.Context, *auth.Account) (TraeCNCreditsSnapshot, error) {
 		return snapshot, nil
 	})
 	if account.Status != auth.StatusCooldown {
@@ -142,9 +155,9 @@ func TestLiftTraeCNCreditsCooldownClearsLongQuotaCooldownOnly(t *testing.T) {
 	now := time.Now()
 	account := traeCNProbeTestAccount(auth.TraeCNCreditsPoolAuto)
 	store := newTraeCNProbeTestStore(t, account)
-	account.SetTraeCNCreditsBalance(auth.TraeCNCreditsBalance{CodeRemaining: 0, WorkRemaining: 2000, ObservedAt: now})
 	store.MarkCooldownWithError(account, traeCNQuotaCooldownDefault, "rate_limited", "额度不足")
-	liftTraeCNCreditsCooldown(store, account)
+	account.SetTraeCNCreditsBalance(auth.TraeCNCreditsBalance{CodeRemaining: 0, WorkRemaining: 2000, ObservedAt: time.Now()})
+	liftTraeCNCreditsCooldown(store, account, TraeCNCreditsSnapshot{})
 	if !account.IsAvailable() {
 		t.Fatal("credits that came back must release the long quota cooldown")
 	}
@@ -155,7 +168,7 @@ func TestLiftTraeCNCreditsCooldownClearsLongQuotaCooldownOnly(t *testing.T) {
 	store.AddAccount(short)
 	short.SetTraeCNCreditsBalance(auth.TraeCNCreditsBalance{CodeRemaining: 100, ObservedAt: now})
 	store.MarkCooldownWithError(short, 30*time.Second, "rate_limited", "限流")
-	liftTraeCNCreditsCooldown(store, short)
+	liftTraeCNCreditsCooldown(store, short, TraeCNCreditsSnapshot{})
 	if short.IsAvailable() {
 		t.Fatal("short rate-limit cooldowns must run their course")
 	}

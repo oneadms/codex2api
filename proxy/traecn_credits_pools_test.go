@@ -136,7 +136,7 @@ func TestQueryTraeCNCreditsUsesWorkScopeAndRecordsBalance(t *testing.T) {
 	}))
 	defer server.Close()
 	account := &auth.Account{UpstreamType: auth.UpstreamTraeCN, AccessToken: "credits-test-token", ExpiresAt: time.Now().Add(time.Hour)}
-	got, err := queryTraeCNCredits(t.Context(), nil, account, server.URL)
+	got, err := queryTraeCNCredits(t.Context(), nil, account, server.URL, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestQueryTraeCNCreditsFallsBackToCodeScope(t *testing.T) {
 	}))
 	defer server.Close()
 	account := &auth.Account{UpstreamType: auth.UpstreamTraeCN, AccessToken: "AT", ExpiresAt: time.Now().Add(time.Hour)}
-	got, err := queryTraeCNCredits(t.Context(), nil, account, server.URL)
+	got, err := queryTraeCNCredits(t.Context(), nil, account, server.URL, "")
 	if err != nil {
 		t.Fatalf("IDE scope must still serve the Code pool: %v", err)
 	}
@@ -179,8 +179,29 @@ func TestQueryTraeCNCreditsFallsBackToCodeScope(t *testing.T) {
 		t.Fatalf("work pool must be marked unavailable instead of zero: %+v", work)
 	}
 	// 拿不到 Work 侧权益时不能把 Work 余额写成 0，否则 auto 会误判。
-	if balance := account.TraeCNCreditsBalance(); !balance.ObservedAt.IsZero() {
-		t.Fatalf("balance must stay unset without a Work-scope result: %+v", balance)
+	if balance := account.TraeCNCreditsBalance(); balance.CodeUnknown || !balance.WorkUnknown || account.TraeCNCreditsState() != auth.TraeCNCreditsStateUnknown {
+		t.Fatalf("Code balance must be recorded while Work stays unknown: %+v", balance)
+	}
+}
+
+func TestTraeCNCreditsPartialQueryPreservesFreshWorkObservation(t *testing.T) {
+	for _, age := range []time.Duration{time.Minute, 30 * time.Minute} {
+		account := &auth.Account{UpstreamType: auth.UpstreamTraeCN, AccessToken: "AT"}
+		observedAt := time.Now().Add(-age)
+		account.SetTraeCNCreditsBalanceFromPools(0, 2000, observedAt)
+		snapshot := TraeCNCreditsSnapshot{Pools: []TraeCNCreditsPool{
+			{Kind: TraeCNCreditsPoolCode, UpdatedAt: time.Now()},
+			{Kind: TraeCNCreditsPoolWork, Error: "上游未返回 Work 侧权益"},
+		}}
+		recordTraeCNCreditsBalance(account, snapshot)
+		balance := account.TraeCNCreditsBalance()
+		if age == time.Minute {
+			if !account.TraeCNShouldUseWorkPool() || balance.WorkRemaining != 2000 || !balance.ObservedAt.Equal(observedAt) {
+				t.Fatalf("fresh Work observation must survive without extending its TTL: %+v", balance)
+			}
+		} else if account.TraeCNShouldUseWorkPool() || !balance.WorkUnknown {
+			t.Fatalf("expired Work observation must not be reused: %+v", balance)
+		}
 	}
 }
 
@@ -201,7 +222,7 @@ func TestQueryTraeCNCreditsBoundsAndSanitizesErrors(t *testing.T) {
 			}))
 			defer server.Close()
 			account := &auth.Account{UpstreamType: auth.UpstreamTraeCN, AccessToken: "AT", ExpiresAt: time.Now().Add(time.Hour)}
-			_, err := queryTraeCNCredits(t.Context(), nil, account, server.URL)
+			_, err := queryTraeCNCredits(t.Context(), nil, account, server.URL, "")
 			if err == nil || strings.Contains(err.Error(), "credentials-must-stay-private") {
 				t.Fatalf("unsafe or missing error: %v", err)
 			}
@@ -210,7 +231,7 @@ func TestQueryTraeCNCreditsBoundsAndSanitizesErrors(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	account := &auth.Account{UpstreamType: auth.UpstreamTraeCN, AccessToken: "AT", ExpiresAt: time.Now().Add(time.Hour)}
-	if _, err := queryTraeCNCredits(ctx, nil, account, "http://127.0.0.1:1"); err == nil {
+	if _, err := queryTraeCNCredits(ctx, nil, account, "http://127.0.0.1:1", ""); err == nil {
 		t.Fatal("canceled query succeeded")
 	}
 }
@@ -227,7 +248,7 @@ func TestQueryTraeCNCreditsRespectsResinEgress(t *testing.T) {
 	defer resin.Close()
 	SetResinConfig(&ResinConfig{BaseURL: resin.URL + "/lease", PlatformName: "shared", CodexPlatformName: "codex", TraeCNPlatformName: "traecn-test"})
 	account := &auth.Account{DBID: 91234, UpstreamType: auth.UpstreamTraeCN, AccessToken: "AT", ExpiresAt: time.Now().Add(time.Hour), ProxyURL: "http://127.0.0.1:1"}
-	got, err := queryTraeCNCredits(t.Context(), nil, account, "https://trae-origin.invalid")
+	got, err := queryTraeCNCredits(t.Context(), nil, account, "https://trae-origin.invalid", "")
 	if err != nil || len(got.Pools) != 2 {
 		t.Fatalf("Resin query = %+v, %v", got, err)
 	}
