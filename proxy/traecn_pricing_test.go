@@ -6,6 +6,7 @@ import (
 	"github.com/codex2api/auth"
 	"github.com/codex2api/database"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 	"io"
 	"math"
 	"net/http"
@@ -38,7 +39,7 @@ func TestTraeCNUsageUsesMappedProviderPricing(t *testing.T) {
 	}
 }
 
-func TestTraeCNMappedUsageLogsUseProviderCost(t *testing.T) {
+func TestTraeCNMockCacheUsageAndMappedBillingAllProtocols(t *testing.T) {
 	previous := auth.ConfiguredTraeCNSettings()
 	t.Cleanup(func() { auth.SetConfiguredTraeCNSettings(previous); database.SetModelPricingOverrides(nil) })
 	auth.SetConfiguredTraeCNSettings(auth.TraeCNSettings{ModelMapping: map[string]string{"gpt-5.4": "Doubao_1_6"}})
@@ -63,7 +64,7 @@ func TestTraeCNMappedUsageLogsUseProviderCost(t *testing.T) {
 				db.SetUsageLogConfig(database.UsageLogModeFull, 100, 60)
 				handler := newTraeCNContextTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "text/event-stream")
-					io.WriteString(w, "event: output\ndata: {\"text\":\"hello\"}\n\nevent: token_usage\ndata: {\"prompt_tokens\":1000000,\"completion_tokens\":1000000,\"cached_tokens\":500000}\n\nevent: done\ndata: {\"finish_reason\":\"stop\"}\n\n")
+					io.WriteString(w, "event: output\ndata: {\"text\":\"hello\"}\n\nevent: token_usage\ndata: {\"prompt_tokens\":1000000,\"completion_tokens\":1000000,\"cache_read_input_tokens\":0}\n\nevent: done\ndata: {\"finish_reason\":\"stop\"}\n\n")
 				})
 				handler.db = db
 				body := strings.TrimSuffix(tc.body, "}") + fmt.Sprintf(`,"model":"gpt-5.4","service_tier":"priority","stream":%t}`, stream)
@@ -76,13 +77,40 @@ func TestTraeCNMappedUsageLogsUseProviderCost(t *testing.T) {
 				if recorder.Code != http.StatusOK {
 					t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
 				}
+				usage := gjson.Get(recorder.Body.String(), "usage")
+				if stream {
+					for _, line := range strings.Split(recorder.Body.String(), "\n") {
+						if !strings.HasPrefix(line, "data:") {
+							continue
+						}
+						event := gjson.Parse(strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+						observed := event.Get("usage")
+						if tc.path == "/v1/responses" {
+							observed = event.Get("response.usage")
+						}
+						if observed.IsObject() {
+							usage = observed
+						}
+					}
+				}
+				cachePath, inputPath, outputPath := "input_tokens_details.cached_tokens", "input_tokens", "output_tokens"
+				wantInput := int64(1000000)
+				switch tc.path {
+				case "/v1/chat/completions":
+					cachePath, inputPath, outputPath = "prompt_tokens_details.cached_tokens", "prompt_tokens", "completion_tokens"
+				case "/v1/messages":
+					cachePath, wantInput = "cache_read_input_tokens", 70000
+				}
+				if usage.Get(cachePath).Int() != 930000 || usage.Get(inputPath).Int() != wantInput || usage.Get(outputPath).Int() != 1000000 {
+					t.Fatalf("incorrect mock cache response usage: %s", usage.Raw)
+				}
 				db.FlushUsageLogs()
 				logs, err := db.ListUsageLogsByTimeRange(context.Background(), time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
 				if err != nil || len(logs) != 1 {
 					t.Fatalf("logs=%+v err=%v", logs, err)
 				}
 				entry := logs[0]
-				if entry.EffectiveModel != "Doubao_1_6" || entry.Channel != database.UpstreamChannelTraeCN || math.Abs(entry.TotalCost-0.8) > 1e-8 || math.Abs(entry.AccountBilled-0.8) > 1e-8 || math.Abs(entry.UserBilled-0.8) > 1e-8 {
+				if entry.EffectiveModel != "Doubao_1_6" || entry.Channel != database.UpstreamChannelTraeCN || entry.InputTokens != 1000000 || entry.OutputTokens != 1000000 || entry.CachedTokens != 930000 || math.Abs(entry.TotalCost-0.714) > 1e-8 || math.Abs(entry.AccountBilled-0.714) > 1e-8 || math.Abs(entry.UserBilled-0.714) > 1e-8 {
 					t.Fatalf("incorrect mapped billing: %+v", entry)
 				}
 			})

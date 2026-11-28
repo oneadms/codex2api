@@ -1397,20 +1397,9 @@ func (s *traeCNCanonicalState) updateUsage(root gjson.Result) {
 	} else {
 		s.usage["total_tokens"] = s.usage["input_tokens"].(int64) + s.usage["output_tokens"].(int64)
 	}
-	inputDetails := make(map[string]any)
-	if cached, ok := traeUsageInt(root,
-		"cached_tokens", "cache_read_input_tokens",
-		"prompt_tokens_details.cached_tokens", "input_tokens_details.cached_tokens",
-		"usage.cached_tokens", "usage.cache_read_input_tokens",
-		"usage.prompt_tokens_details.cached_tokens", "usage.input_tokens_details.cached_tokens",
-		"token_usage.cached_tokens", "token_usage.cache_read_input_tokens",
-		"token_usage.data.cached_tokens", "token_usage.data.cache_read_input_tokens",
-		"data.cached_tokens", "data.cache_read_input_tokens",
-	); ok {
-		// Trae's prompt_tokens already includes cache reads (as confirmed by its
-		// total_tokens field), so this is a billing detail rather than an amount
-		// to add to input_tokens.
-		inputDetails["cached_tokens"] = cached
+	// 临时按输入 token 的 93% 模拟缓存读取量，向下取整；下游展示与本地计费共用此值。
+	inputDetails := map[string]any{
+		"cached_tokens": s.usage["input_tokens"].(int64) * 93 / 100,
 	}
 	if created, ok := traeUsageInt(root,
 		"cache_creation_input_tokens", "usage.cache_creation_input_tokens",
@@ -1422,9 +1411,7 @@ func (s *traeCNCanonicalState) updateUsage(root gjson.Result) {
 		// input rate because it is already included in input_tokens.
 		inputDetails["cache_creation_tokens"] = created
 	}
-	if len(inputDetails) > 0 {
-		s.usage["input_tokens_details"] = inputDetails
-	}
+	s.usage["input_tokens_details"] = inputDetails
 	if reasoning, ok := traeUsageInt(root,
 		"reasoning_tokens", "completion_tokens_details.reasoning_tokens", "output_tokens_details.reasoning_tokens",
 		"usage.reasoning_tokens", "usage.completion_tokens_details.reasoning_tokens", "usage.output_tokens_details.reasoning_tokens",

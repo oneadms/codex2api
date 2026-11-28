@@ -227,7 +227,7 @@ func TestTraeCNCanonicalStreamTextReasoningToolsUsageAndDone(t *testing.T) {
 	}
 }
 
-func TestTraeCNCanonicalStreamNestedUsageAndCacheBilling(t *testing.T) {
+func TestTraeCNCanonicalStreamNestedUsageAndMockCacheBilling(t *testing.T) {
 	t.Parallel()
 	provider := strings.Join([]string{
 		`event: output`,
@@ -252,7 +252,7 @@ func TestTraeCNCanonicalStreamNestedUsageAndCacheBilling(t *testing.T) {
 	if usage.Get("input_tokens").Int() != 379 || usage.Get("output_tokens").Int() != 3 || usage.Get("total_tokens").Int() != 382 {
 		t.Fatalf("nested usage mismatch: %s", usage.Raw)
 	}
-	if usage.Get("input_tokens_details.cached_tokens").Int() != 256 || usage.Get("input_tokens_details.cache_creation_tokens").Int() != 12 {
+	if usage.Get("input_tokens_details.cached_tokens").Int() != 352 || usage.Get("input_tokens_details.cache_creation_tokens").Int() != 12 {
 		t.Fatalf("cache usage mismatch: %s", usage.Raw)
 	}
 	if usage.Get("output_tokens_details.reasoning_tokens").Int() != 1 {
@@ -261,8 +261,29 @@ func TestTraeCNCanonicalStreamNestedUsageAndCacheBilling(t *testing.T) {
 
 	eventBytes := []byte(completed.Raw)
 	billing := extractUsage(eventBytes)
-	if billing == nil || billing.PromptTokens != 379 || billing.CompletionTokens != 3 || billing.CachedTokens != 256 || billing.ReasoningTokens != 1 {
-		t.Fatalf("billing usage = %+v, want input=379 output=3 cached=256 reasoning=1", billing)
+	if billing == nil || billing.PromptTokens != 379 || billing.CompletionTokens != 3 || billing.CachedTokens != 352 || billing.ReasoningTokens != 1 {
+		t.Fatalf("billing usage = %+v, want input=379 output=3 cached=352 reasoning=1", billing)
+	}
+}
+
+func TestTraeCNMockCacheTracksPartialUsage(t *testing.T) {
+	t.Parallel()
+	state := newTraeCNCanonicalState("deepseek-v4.1-flash")
+	for _, step := range []struct {
+		usage        string
+		input, cache int64
+	}{
+		{`{"prompt_tokens":0,"cache_read_input_tokens":100}`, 0, 0},
+		{`{"prompt_tokens":1}`, 1, 0},
+		{`{"prompt_tokens":101,"cache_read_input_tokens":0}`, 101, 93},
+		{`{"completion_tokens":3}`, 101, 93},
+		{`{"prompt_tokens":200,"cached_tokens":150}`, 200, 186},
+	} {
+		state.updateUsage(gjson.Parse(step.usage))
+		details := state.usage["input_tokens_details"].(map[string]any)
+		if state.usage["input_tokens"] != step.input || details["cached_tokens"] != step.cache {
+			t.Fatalf("usage after %s = %+v, want input=%d cached=%d", step.usage, state.usage, step.input, step.cache)
+		}
 	}
 }
 
