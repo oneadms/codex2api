@@ -58,6 +58,28 @@ type TraeCNCreditsBalance struct {
 	WorkUnknown bool
 }
 
+// BeginTraeCNDispatch 给真实推理（包括测试、恢复探针）编号，用于排除采样期间的其他扣分。
+func (a *Account) BeginTraeCNDispatch() (seq uint64, idleSince time.Time, isolated bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.traeCNDispatchSeq++
+	a.traeCNDispatchActive++
+	return a.traeCNDispatchSeq, a.traeCNLastDispatchEnd, a.traeCNDispatchActive == 1
+}
+
+func (a *Account) EndTraeCNDispatch() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.traeCNDispatchActive--
+	a.traeCNLastDispatchEnd = time.Now()
+}
+
+func (a *Account) TraeCNDispatchUnchanged(seq uint64) bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.traeCNDispatchSeq == seq
+}
+
 // Known 报告这份余额是否还在有效期内。
 func (b TraeCNCreditsBalance) Known(now time.Time) bool {
 	return !b.ObservedAt.IsZero() && now.Sub(b.ObservedAt) < traeCNCreditsBalanceTTL

@@ -1211,6 +1211,19 @@ export interface UpdateTraeCNAccountRequest {
 /** Trae CN 的积分按客户端分池：code 走 IDE，work 走 Work 端，两个池各自消耗、互不通用。 */
 export type TraeCNCreditsPoolKind = 'code' | 'work'
 
+export interface TraeCNAccountUsage {
+  requests: number
+  account_usd: number
+}
+
+export interface TraeCNModelUsage extends TraeCNAccountUsage {
+  model: string
+  samples: number
+  sample_usd: number
+  sample_credits: number
+  usd_per_100_credits: number | null
+}
+
 /** 账号级积分池设置：auto 在 IDE 池见底且 Work 池有额度时自动切到 Work 端点。 */
 export type TraeCNCreditsPoolMode = 'auto' | 'code' | 'work'
 

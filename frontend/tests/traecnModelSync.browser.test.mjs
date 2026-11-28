@@ -143,6 +143,18 @@ async function fixture(t, component = 'accounts', overrides = {}) {
       if (url.pathname === '/api/admin/account-groups') { json(res, { groups: [] }); return }
       if (url.pathname === '/api/admin/settings') { json(res, { traecn_test_model: 'auto' }); return }
       if (url.pathname === '/api/admin/accounts/live') { json(res, { accounts: {} }); return }
+      if (url.pathname === '/api/admin/accounts/traecn/usage') {
+        json(res, { accounts: Object.fromEntries(url.searchParams.get('ids').split(',').map(id => [id, { requests: Number(id), account_usd: Number(id) / 4 }])) }); return
+      }
+      if (url.pathname === '/api/admin/accounts/traecn/model-usage') {
+        json(res, { models: [
+          { model: 'glm', requests: 100, account_usd: 8, samples: 2, sample_credits: 20, sample_usd: 0.4, usd_per_100_credits: 2 },
+          { model: 'kimi', requests: 3, account_usd: 0.3, samples: 0, sample_credits: 0, sample_usd: 0, usd_per_100_credits: null },
+        ] }); return
+      }
+      if (url.pathname === '/api/admin/accounts/1/usage') {
+        json(res, { period_days: 30, active_days: 1, total_requests: 1, total_tokens: 100, total_account_billed: 0.25, total_user_billed: 0.25, models: [], history: [], by_api_key: [] }); return
+      }
       if (/^\/api\/admin\/accounts\/\d+\/traecn\/credits$/.test(url.pathname)) { json(res, {}); return }
       if (url.pathname === '/api/admin/models') {
         json(res, state.modelReloadError ? { error: 'catalog reload failed' } : { traecn_models: state.catalog }, state.modelReloadError ? 503 : 200)
@@ -186,6 +198,24 @@ async function fixture(t, component = 'accounts', overrides = {}) {
 const syncButton = page => page.getByRole('button', { name: en.traecn.batchSyncModels, exact: true }).first()
 const requestCount = (state, path) => state.requests.filter(request => request.path === `/api/admin/${path}` && request.method === 'GET').length
 const accountRow = (page, id) => page.getByRole('table').getByRole('row').filter({ has: page.getByRole('checkbox', { name: `Select account account-${id}`, exact: true }) })
+
+test('account usage opens details and model credits estimate uses matched samples', async t => {
+  const { page } = await fixture(t)
+  await accountRow(page, 1).getByText('$0.25', { exact: true }).click()
+  const details = page.getByRole('dialog')
+  await details.getByText(en.accounts.usageOverviewTab, { exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  await details.waitFor({ state: 'hidden' })
+  await page.getByRole('button', { name: en.traecn.modelConversion, exact: true }).click()
+  const conversion = page.getByRole('dialog', { name: en.traecn.modelConversion })
+  await conversion.getByLabel(en.traecn.estimateCredits).fill('250')
+  const glm = conversion.getByRole('row').filter({ hasText: 'glm' })
+  await glm.getByText('$2.00', { exact: true }).waitFor()
+  await glm.getByText('$5.00', { exact: true }).waitFor()
+  assert.equal(await conversion.getByRole('row').filter({ hasText: 'kimi' }).getByText('—', { exact: true }).count(), 2)
+  await conversion.getByLabel(en.traecn.estimateCredits).fill('')
+  await glm.getByText('—', { exact: true }).waitFor()
+})
 
 async function confirmBatch(page, scope, count) {
   await syncButton(page).click()

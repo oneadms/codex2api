@@ -275,6 +275,9 @@ type Account struct {
 	// traeCNCreditsBalance 是最近一次观测到的 IDE/Work 两端余额。
 	TraeCNCreditsPool               string
 	traeCNCreditsBalance            TraeCNCreditsBalance
+	traeCNDispatchSeq               uint64
+	traeCNDispatchActive            int
+	traeCNLastDispatchEnd           time.Time
 	TraeCNModelCatalogSyncedAtValue time.Time
 	traeRefreshMu                   sync.Mutex
 	// CredentialGeneration fences every asynchronous Grok observation and OAuth

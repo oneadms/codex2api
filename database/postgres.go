@@ -4517,7 +4517,7 @@ func (db *DB) InsertUsageLog(ctx context.Context, log *UsageLogInput) error {
 
 	// User image fees are independent of upstream token cost.
 	userBilled := UsageLogUserBilledCost(log)
-	if !storeUsageLog && (log.APIKeyID <= 0 || userBilled <= 0 || log.StatusCode == 499) {
+	if !storeUsageLog && (log.APIKeyID <= 0 || userBilled <= 0 || log.StatusCode == 499) && !countsForTraeCNUsage(log.Channel, log.AccountID, log.StatusCode, log.InternalReason) {
 		return nil
 	}
 
@@ -5037,6 +5037,9 @@ func (db *DB) insertSQLiteUsageLogBatch(ctx context.Context, batch []usageLogEnt
 	if err := db.applyAPIKeyQuotaUsageWithExec(ctx, tx, batch); err != nil {
 		return fmt.Errorf("更新 API Key 额度用量: %w", err)
 	}
+	if err := applyTraeCNUsage(ctx, tx, batch); err != nil {
+		return fmt.Errorf("更新 TRAE CN 账号用量: %w", err)
+	}
 	if err := applyUsageStatsRollupWithExec(ctx, tx, logsToStore); err != nil {
 		return fmt.Errorf("更新用量累计汇总: %w", err)
 	}
@@ -5089,6 +5092,9 @@ func (db *DB) batchInsertLogs(ctx context.Context, batch []usageLogEntry) error 
 	}
 	if err := db.applyAPIKeyQuotaUsageWithExec(ctx, tx, batch); err != nil {
 		return err
+	}
+	if err := applyTraeCNUsage(ctx, tx, batch); err != nil {
+		return fmt.Errorf("更新 TRAE CN 账号用量: %w", err)
 	}
 	if err := applyUsageStatsRollupWithExec(ctx, tx, logsToStore); err != nil {
 		return fmt.Errorf("更新用量累计汇总: %w", err)

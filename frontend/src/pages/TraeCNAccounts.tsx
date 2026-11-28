@@ -5,6 +5,7 @@ import {
   ArrowDown,
   ArrowUpDown,
   ArrowUp,
+  BarChart3,
   CheckCircle2,
   ChevronDown,
   CircleAlert,
@@ -52,9 +53,12 @@ import StateShell from "../components/StateShell";
 import Pagination from "../components/Pagination";
 import StatusBadge from "../components/StatusBadge";
 import TraeCNCreditsCell from "../components/TraeCNCreditsCell";
+import TraeCNModelUsageModal, { traeCNUsageUSD } from "../components/TraeCNModelUsage";
+import AccountUsageModal from "../components/AccountUsageModal";
 import OperationProgressToast from "../components/OperationProgressToast";
 import OperationResultsModal from "../components/OperationResultsModal";
 import { useTraeCNCredits } from "../hooks/useTraeCNCredits";
+import { useTraeCNAccountUsage } from "../hooks/useTraeCNAccountUsage";
 import { useOperationProgress } from "../hooks/useOperationProgress";
 import { mergeAccountLiveState, useAccountLiveState } from "../hooks/useAccountLiveState";
 import AccountGroupMultiSelect from "../components/AccountGroupMultiSelect";
@@ -765,6 +769,10 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
   const [busy, setBusy] = useState<{ id: number; action: string } | null>(null);
   const [testingAccount, setTestingAccount] = useState<AccountRow | null>(null);
   const [modelsAccount, setModelsAccount] = useState<AccountRow | null>(null);
+  const [usageAccount, setUsageAccount] = useState<AccountRow | null>(null);
+  const [showConversion, setShowConversion] = useState(false);
+  const [usageRevision, setUsageRevision] = useState(0);
+  const { accountUsage, usageError } = useTraeCNAccountUsage(creditAccountIDs, usageRevision);
   const [showAdd, setShowAdd] = useState(false);
   const [addMethod, setAddMethod] = useState<"oauth" | "rt" | "json">("oauth");
   const [addForm, setAddForm] = useState({ name: "", refreshTokens: "", host: DEFAULT_HOST, proxyURL: "", groupIDs: [] as number[], enabled: true });
@@ -826,6 +834,7 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
       }, controller.signal);
       if (controller.signal.aborted) return;
       setAccounts((response.accounts ?? []).filter((account) => account.traecn_api !== false));
+      setUsageRevision(n => n + 1);
       setTotal(response.total ?? 0);
       setSummary({
         total: response.summary?.total ?? response.total ?? 0,
@@ -851,6 +860,12 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
   // 与 Codex/Grok/Claude 账号页一致：并发徽章和调度中标签每秒刷新，
   // 不触发整页账号快照重建。
   const visibleAccountIDs = useMemo(() => accounts.map((account) => account.id), [accounts]);
+  const usageButton = (account: AccountRow) => (
+    <Button variant="link" size="sm" className="h-auto gap-1.5 p-0 tabular-nums" onClick={() => setUsageAccount(account)}
+      title={usageError || t("traecn.gatewayUSDHint")} aria-label={`${t("accounts.usageDetail")} · ${accountLabel(account)}`}>
+      <BarChart3 className="size-3.5" />{accountUsage[account.id] ? traeCNUsageUSD(accountUsage[account.id].account_usd) : usageError ? t("traecn.usageUnavailable") : "—"}
+    </Button>
+  );
   const applyAccountLiveState = useCallback((response: AccountLiveStateResponse) => {
     setAccounts((current) => mergeAccountLiveState(current, response));
   }, []);
@@ -1539,7 +1554,8 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
         }
       />
 
-      <div className="flex justify-end">
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button variant="outline" size="sm" onClick={() => setShowConversion(true)}><BarChart3 className="size-3.5" />{t("traecn.modelConversion")}</Button>
         <Button asChild variant="link" size="sm">
           <Link to="/settings?tab=traecn"><CalendarCheck className="size-3.5" />{t("traecn.modelSyncSettings")}</Link>
         </Button>
@@ -1646,6 +1662,7 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
                 <TableHead className="text-[13px] font-semibold">{t("traecn.columnAccount")}</TableHead>
                 <TableHead className="text-[13px] font-semibold">{t("traecn.columnModels")}</TableHead>
                 <TableHead className="text-[13px] font-semibold">{t("traecn.columnCredits")}</TableHead>
+                <TableHead className="text-[13px] font-semibold" title={t("traecn.gatewayUSDHint")}>{t("traecn.gatewayUSD")}</TableHead>
                 <TableHead className="text-[13px] font-semibold">{t("traecn.columnEndpoint")}</TableHead>
                 <TableHead className="text-[13px] font-semibold">{t("traecn.columnGroups")}</TableHead>
                 {renderSortHead("importTime", t("accounts.importTime"))}
@@ -1696,6 +1713,7 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
                       <TraeCNModelsCell account={account} catalog={models} onOpen={() => setModelsAccount(account)} />
                     </TableCell>
                     <TableCell><TraeCNCreditsCell state={creditStates[account.id]} onRefresh={() => void refreshCredits(account.id)} /></TableCell>
+                    <TableCell>{usageButton(account)}</TableCell>
                     <TableCell className="max-w-[240px]">
                       <div className="truncate font-mono text-xs" title={account.traecn_host || DEFAULT_HOST}>{account.traecn_host || DEFAULT_HOST}</div>
                       {account.proxy_url ? <div className="mt-0.5 truncate text-[11px] text-muted-foreground" title={account.proxy_url}>{account.proxy_url}</div> : <div className="mt-0.5 text-[11px] text-muted-foreground">{t("traecn.noProxy")}</div>}
@@ -1772,6 +1790,7 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
                 <div className="mt-3 space-y-3 border-t border-border pt-3">
                   <TraeCNModelsCell account={account} catalog={models} onOpen={() => setModelsAccount(account)} />
                   <TraeCNCreditsCell state={creditStates[account.id]} onRefresh={() => void refreshCredits(account.id)} />
+                  <div className="flex items-center justify-between text-xs"><span>{t("traecn.gatewayUSD")}</span>{usageButton(account)}</div>
                   <div className="space-y-1 text-xs">
                     <div className="truncate font-mono" title={account.traecn_host || DEFAULT_HOST}>{account.traecn_host || DEFAULT_HOST}</div>
                     <div className="truncate text-[11px] text-muted-foreground" title={account.proxy_url || undefined}>
@@ -2008,6 +2027,8 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
         />
       ) : null}
       <TraeCNModelsModal account={modelsAccount} catalog={models} onClose={() => setModelsAccount(null)} />
+      {usageAccount && <AccountUsageModal account={usageAccount} onClose={() => setUsageAccount(null)} showCreditSettings={false} officialUsage={false} />}
+      {showConversion && <TraeCNModelUsageModal catalog={models} onClose={() => setShowConversion(false)} />}
       {confirmDialog}
     </div>
   );

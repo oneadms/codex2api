@@ -1209,6 +1209,8 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 	api.POST("/accounts/traecn/oauth/claim", h.ClaimTraeCNOAuthAccount)
 	api.POST("/accounts/traecn/import-json", h.TraeCNImportJSON)
 	api.GET("/accounts/traecn/export", h.ExportTraeCNAccounts)
+	api.GET("/accounts/traecn/usage", h.GetTraeCNAccountUsage)
+	api.GET("/accounts/traecn/model-usage", h.GetTraeCNModelUsage)
 	api.POST("/accounts/traecn/batch-checkin", h.BatchCheckinTraeCNAccounts)
 	api.POST("/accounts/traecn/batch-sync-models", h.BatchSyncTraeCNModels)
 	api.POST("/accounts/:id/traecn/refresh", h.RefreshTraeCNAccount)

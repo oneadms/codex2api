@@ -2281,7 +2281,7 @@ func ExecuteTraeCNRequestWithStore(ctx context.Context, store *auth.Store, accou
 	return executeTraeCNRequest(ctx, store, account, inbound, inboundBody, responsesBody, proxyOverride, downstreamHeaders)
 }
 
-func executeTraeCNRequest(ctx context.Context, store *auth.Store, account *auth.Account, inbound GrokProtocol, inboundBody, responsesBody []byte, proxyOverride string, downstreamHeaders http.Header) (*http.Response, error) {
+func executeTraeCNRequest(ctx context.Context, store *auth.Store, account *auth.Account, inbound GrokProtocol, inboundBody, responsesBody []byte, proxyOverride string, downstreamHeaders http.Header) (result *http.Response, resultErr error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -2396,6 +2396,18 @@ func executeTraeCNRequest(ctx context.Context, store *auth.Store, account *auth.
 	egress.ApplyHeaders(req.Header)
 	// 到这里连接参数、凭据和客户端都已就绪：这段是执行器侧的取连成本。
 	AddWsAcquireDuration(ctx, time.Since(acquireStart))
+	seq, idleSince, isolated := account.BeginTraeCNDispatch()
+	defer func() {
+		if result == nil || result.Body == nil {
+			account.EndTraeCNDispatch()
+			return
+		}
+		result.Body = &traeCNDispatchBody{result.Body, sync.OnceFunc(account.EndTraeCNDispatch)}
+	}()
+	attempt, _ := ctx.Value(traeCNSampleContextKey{}).(*traeCNUsageAttempt)
+	if isolated {
+		attempt.start(ctx, account, seq, idleSince, body, accessToken, proxyURL)
+	}
 	// 连接本身的获取（连接池命中约等于 0；冷连接含拨号/TLS/代理 CONNECT）由
 	// net/http 的连接回调单独计时。uTLS 传输不走 net/http 连接池，改由
 	// utlsRoundTripper.RoundTrip 记录，两条路径互斥，不会重复累加。
@@ -2440,6 +2452,10 @@ func executeTraeCNRequest(ctx context.Context, store *auth.Store, account *auth.
 	// 只把模型刚说的话作为 assistant 历史回灌，再补一条"继续"提醒。续跑不改变
 	// 计费与上下文归属，因此不需要重新走账号调度。
 	redriver := func(priorText string) (io.ReadCloser, error) {
+		// 自动续跑可能产生多笔上游扣分，不能配给最后一段的 token。
+		if attempt != nil {
+			attempt.sample.Store(nil)
+		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}

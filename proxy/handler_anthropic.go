@@ -836,6 +836,7 @@ func (h *Handler) Messages(c *gin.Context) {
 						attemptLogEffectiveModel = mappedModel
 					}
 				}
+				upstreamCtx = h.withTraeCNUsageAttempt(c, upstreamCtx, account)
 				resp, reqErr = executeHTTPWithContinuousRetryKeepalive(upstreamCtx, func() (*http.Response, error) {
 					return ExecuteRelayStyleProtocolRequestWithStore(upstreamCtx, h.store, account, GrokProtocolMessages, rawBody, upstreamBody, proxyURL, downstreamHeaders)
 				})

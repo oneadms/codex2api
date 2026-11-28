@@ -64,7 +64,10 @@ func (db *DB) runDataMigrations(ctx context.Context) error {
 	if err := db.runDataMigrationOnce(ctx, dataMigrationClaudeProviderV1, db.backfillClaudeProviderData); err != nil {
 		return err
 	}
-	return db.runDataMigrationOnce(ctx, dataMigrationDaybreakUsageV1, db.backfillDaybreakUsageProgram)
+	if err := db.runDataMigrationOnce(ctx, dataMigrationDaybreakUsageV1, db.backfillDaybreakUsageProgram); err != nil {
+		return err
+	}
+	return db.runDataMigrationOnce(ctx, "20261128_traecn_model_usage_v1", db.migrateTraeCNUsage)
 }
 
 // classifyAccountGroupChannels 把成员清一色是 Grok 账号的存量分组归到 grok 渠道。

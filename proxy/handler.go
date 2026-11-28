@@ -88,6 +88,8 @@ type Handler struct {
 	scopeDeltaInit  sync.Once
 	scopeDeltaSlots chan struct{}
 	liveStore       *liveCallStore
+
+	traeCNUsageSampler *traeCNUsageSampler
 	// Responses WebSocket 同作用域会话的本机抢占注册表；跨实例所有权由 runtime cache 协调。
 	responsesWSSessionPreemptions responsesWSSessionPreemptRegistry
 	// 指纹重放冷却的存在性闸门缓存(见 hasActiveFingerprintReplayLocks)。
@@ -1395,6 +1397,9 @@ func NewHandler(store *auth.Store, db *database.DB, cfg *config.Config, deviceCf
 		apiKeyGate: newAPIKeyConcurrencyLimiter(),
 	}
 	handler.liveStore = newLiveCallStore(handler)
+	if db != nil {
+		handler.traeCNUsageSampler = newTraeCNUsageSampler()
+	}
 	return handler
 }
 
@@ -1709,6 +1714,7 @@ func (h *Handler) logUsageForRequest(c *gin.Context, input *database.UsageLogInp
 	if deferImageUsage(c, h, input) {
 		return
 	}
+	h.finishTraeCNUsageSample(c, input)
 	h.logUsage(input)
 }
 
@@ -4477,6 +4483,7 @@ func (h *Handler) responsesValidated(c *gin.Context, validated responsesValidate
 				attemptEffectiveModel = mappedModel
 				attemptLogEffectiveModel = usageEffectiveModelForMapping(logModel, attemptEffectiveModel, true)
 			}
+			upstreamCtx = h.withTraeCNUsageAttempt(c, upstreamCtx, account)
 			resp, reqErr := executeHTTPWithContinuousRetryKeepalive(upstreamCtx, func() (*http.Response, error) {
 				if account.IsAntigravityAPI() {
 					resp, err := ExecuteAntigravityResponsesRequest(upstreamCtx, account, attemptEffectiveModel, upstreamBody, isStream, proxyURL)
@@ -7364,6 +7371,7 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 			})
 		} else if isRelayAccount {
 			upstreamBody := codexBody
+			upstreamCtx = h.withTraeCNUsageAttempt(c, upstreamCtx, account)
 			if !account.IsTraeCNAPI() {
 				if mappedBody, mappedModel, ok := h.applyAccountModelMappingToBodyForModels(upstreamBody, account, logModel, effectiveModel); ok {
 					upstreamBody = mappedBody

@@ -22,6 +22,8 @@ import type {
   UpdateTraeCNAccountRequest,
   TraeCNModelSyncResponse,
   TraeCNCreditsResponse,
+  TraeCNAccountUsage,
+  TraeCNModelUsage,
   TraeCNOAuthStartResponse,
   TraeCNOAuthStatusResponse,
   TraeCNOAuthCompleteResponse,
@@ -819,6 +821,10 @@ export const api = {
       signal,
       timeoutMs: 50_000,
     }),
+  getTraeCNAccountUsage: (ids: number[], signal?: AbortSignal) =>
+    request<{ accounts: Record<number, TraeCNAccountUsage> }>(`/accounts/traecn/usage?ids=${ids.join(',')}`, { signal }),
+  getTraeCNModelUsage: (signal?: AbortSignal) =>
+    request<{ models: TraeCNModelUsage[] }>('/accounts/traecn/model-usage', { signal }),
   checkinTraeCNAccount: (id: number) =>
     request<{ message: string; checked_in: boolean; claimed: boolean; skipped?: string; credits?: number; extra?: number; date?: string }>(`/accounts/${id}/traecn/checkin`, {
       method: 'POST',
