@@ -27,7 +27,7 @@ func TestTraeCNModelMappingAllProtocols(t *testing.T) {
 			body   string
 			invoke func(*Handler, *gin.Context)
 		}{
-			{"/v1/responses", `{"max_output_tokens":32,"input":"read file"}`, (*Handler).Responses},
+			{"/v1/responses", `{"max_output_tokens":131072,"input":"read file"}`, (*Handler).Responses},
 			{"/v1/chat/completions", `{"max_tokens":64,"max_completion_tokens":32,"messages":[{"role":"user","content":"read file"}]}`, (*Handler).ChatCompletions},
 			{"/v1/messages", `{"max_tokens":32,"messages":[{"role":"user","content":"read file"}]}`, (*Handler).Messages},
 		} {

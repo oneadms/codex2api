@@ -4066,6 +4066,8 @@ func (h *Handler) Responses(c *gin.Context) {
 		rules["model"] = append(rules["model"], api.ModelValidator(h.antigravityAcceptedModels()))
 	case database.UpstreamChannelTraeCN:
 		rules["model"] = append(rules["model"], h.traeCNChannelModelValidator())
+		// TRAECN 不转发客户端的输出 token 上限，使用上游默认额度。
+		rules["max_output_tokens"] = []api.ValidationRule{api.TypeNumber(), api.MinValue(1)}
 	default:
 		rules["model"] = append(rules["model"], h.modelValidator(supportedModels))
 	}
