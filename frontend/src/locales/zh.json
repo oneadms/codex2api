@@ -215,7 +215,8 @@
     "images": "生图工作台",
     "promptFilter": "Prompt 检查",
     "modelPricing": "模型定价",
-    "payloadRules": "请求体重写"
+    "payloadRules": "请求体重写",
+    "promptInjection": "提示词注入"
   },
   "antigravity": {
     "pageTitle": "Antigravity 账号",
@@ -7442,5 +7443,35 @@
       "6": "周六",
       "7": "周日"
     }
+  },
+  "promptInjection": {
+    "title": "提示词注入",
+    "description": "按 API Key 为上游请求追加系统指令。shadow 只记录，不改写请求；enforce 才会发送改写后的请求。",
+    "saved": "策略已保存",
+    "deleted": "策略已删除",
+    "globalOption": "全局默认（未绑定的 Key 继承）",
+    "boundKey": "绑定对象",
+    "mode": "运行模式",
+    "modeOff": "关闭",
+    "modeShadow": "影子（只记录）",
+    "modeEnforce": "生效",
+    "marker": "模板标记",
+    "enabled": "启用",
+    "boundMeta": "已发布第 {{version}} 版，模板 {{bytes}} 字节，更新于 {{updated}}",
+    "unboundMeta": "该对象尚未配置策略",
+    "counts": "已绑定 Key：{{keys}}，全局默认：{{global}}",
+    "template": "模板正文",
+    "templateHint": "直接粘贴 prompt-inject.md 即可；ChatML 信封会在渲染时自动修复。",
+    "preview": "预览渲染",
+    "remove": "删除策略",
+    "previewTitle": "渲染后的系统指令",
+    "previewBytes": "共 {{count}} 字节",
+    "listTitle": "已配置策略",
+    "empty": "还没有任何策略。先在上方选一个对象、填入模板并保存。",
+    "colKey": "对象",
+    "colMode": "模式",
+    "colBytes": "字节",
+    "colVersion": "版本",
+    "colUpdated": "更新时间"
   }
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/codex2api/api"
 	"github.com/codex2api/auth"
 	"github.com/codex2api/database"
+	"github.com/codex2api/internal/purgeprompt"
 	"github.com/codex2api/security"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -150,10 +151,13 @@ func (h *Handler) GeminiModelsAction(c *gin.Context) {
 	}
 
 	switch method {
-	case "generateContent":
-		h.handleGeminiGenerateContent(c, model, rawBody, false)
-	case "streamGenerateContent":
-		h.handleGeminiGenerateContent(c, model, rawBody, true)
+	case "generateContent", "streamGenerateContent":
+		rewritten, purgeErr := h.applyPurgePolicy(c, purgeprompt.ProtocolGemini, rawBody)
+		if purgeErr != nil {
+			writeGeminiNativeError(c, http.StatusBadRequest, "Prompt policy transform failed: "+purgeErr.Error())
+			return
+		}
+		h.handleGeminiGenerateContent(c, model, rewritten, method == "streamGenerateContent")
 	case "countTokens":
 		h.handleGeminiCountTokens(c, model, rawBody)
 	default:

@@ -497,6 +497,9 @@ func New(driver string, dsn string, schema ...string) (*DB, error) {
 		if err := db.ensureChannelMonitorSchema(ctx); err != nil {
 			return nil, fmt.Errorf("初始化渠道监控表失败: %w", err)
 		}
+		if err := db.ensurePurgePoliciesTable(ctx); err != nil {
+			return nil, fmt.Errorf("创建提示词注入策略表失败: %w", err)
+		}
 		if err := db.ensurePromptFilterNewAPIBindingsTable(ctx); err != nil {
 			return nil, fmt.Errorf("创建 NewAPI 平台绑定表失败: %w", err)
 		}
@@ -3646,6 +3649,11 @@ func (db *DB) DeleteAPIKey(ctx context.Context, id int64) error {
 		defer tx.Rollback()
 		if _, err := tx.ExecContext(ctx, `DELETE FROM prompt_filter_newapi_bindings WHERE api_key_id = $1`, id); err != nil {
 			return err
+		}
+		if id > 0 {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM purge_policies WHERE api_key_id = $1`, id); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM api_keys WHERE id = $1`, id); err != nil {
 			return err

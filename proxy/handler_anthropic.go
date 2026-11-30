@@ -13,6 +13,7 @@ import (
 
 	"github.com/codex2api/auth"
 	"github.com/codex2api/database"
+	"github.com/codex2api/internal/purgeprompt"
 	"github.com/codex2api/security"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -515,6 +516,11 @@ func (h *Handler) Messages(c *gin.Context) {
 	}
 	if !gjson.GetBytes(canonicalBody, "messages").Exists() {
 		rejectAnthropicMessagesRequest(c, http.StatusBadRequest, "invalid_request_error", "messages is required")
+		return
+	}
+	canonicalBody, err = h.applyPurgePolicy(c, purgeprompt.ProtocolAnthropic, canonicalBody)
+	if err != nil {
+		rejectAnthropicMessagesRequest(c, http.StatusBadRequest, "invalid_request_error", "Prompt policy transform failed: "+err.Error())
 		return
 	}
 	if h.inspectPromptFilterAnthropic(c, canonicalBody, "/v1/messages", model) {

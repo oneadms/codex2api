@@ -28,6 +28,7 @@ const Usage = lazy(() => import('./pages/Usage'))
 const ImageStudio = lazy(() => import('./pages/ImageStudio'))
 const QualityTest = lazy(() => import('./pages/QualityTest'))
 const PromptFilter = lazy(() => import('./pages/PromptFilter'))
+const PromptInjection = lazy(() => import('./pages/PromptInjection'))
 const ThemeSettings = lazy(() => import('./pages/ThemeSettings'))
 const ModelPricing = lazy(() => import('./pages/ModelPricing'))
 const PayloadRules = lazy(() => import('./pages/PayloadRules'))
@@ -78,6 +79,7 @@ function AdminApp() {
           <Route path="/quality-test" element={<QualityTest />} />
           <Route path="/prompt-filter" element={<Navigate to="/prompt-filter/overview" replace />} />
           <Route path="/prompt-filter/:view" element={<PromptFilter />} />
+          <Route path="/prompt-injection" element={<PromptInjection />} />
           <Route path="/ops" element={<Navigate to="/ops/overview" replace />} />
           <Route path="/ops/overview" element={<Operations />} />
           <Route path="/ops/runtime" element={<RuntimeStatus />} />

@@ -130,6 +130,10 @@ import type {
   PromptReviewTestRequest,
   PromptReviewTestResponse,
   PromptReviewAPIKeysResponse,
+  PurgePolicy,
+  PurgePolicyListResponse,
+  PurgePolicyPreviewResponse,
+  PurgePolicyWriteRequest,
   PublicAPIKeyUsageLogFilter,
   PublicAPIKeyUsageResponse,
   ImageStudioQuota,
@@ -1215,6 +1219,21 @@ export const api = {
   updateAccountCredit: (id: number, data: { credit_enabled: boolean; credit_skip_usage_window: boolean }) =>
     request<MessageResponse>(`/accounts/${id}/credit`, { method: 'PATCH', body: JSON.stringify(data) }),
   getHealth: (options?: { timeoutMs?: number }) => request<HealthResponse>('/health', options),
+  getPurgePolicies: () => request<PurgePolicyListResponse>('/purge-policies'),
+  getPurgePolicy: (apiKeyId: number) =>
+    request<{ policy: PurgePolicy | null }>(`/purge-policies/${apiKeyId}`),
+  savePurgePolicy: (apiKeyId: number, data: PurgePolicyWriteRequest) =>
+    request<{ policy: PurgePolicy }>(`/purge-policies/${apiKeyId}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  deletePurgePolicy: (apiKeyId: number) =>
+    request<{ deleted: number }>(`/purge-policies/${apiKeyId}`, { method: 'DELETE' }),
+  previewPurgePolicy: (data: PurgePolicyWriteRequest) =>
+    request<PurgePolicyPreviewResponse>('/purge-policies/preview', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
   getPromptFilterNewAPIBindings: () =>
     request<PromptFilterNewAPIBindingsResponse>('/prompt-filter/newapi-bindings'),
   getPromptFilterNewAPIBinding: (apiKeyId: number) =>

@@ -3724,6 +3724,8 @@ type Store struct {
 	grokQualityGuard              atomic.Value // GrokQualityGuardConfig（降智检测,issue #587）
 	modelCooldownSettings         atomic.Value // database.ModelCooldownSettings
 	promptFilterConfig            atomic.Value // promptFilterConfigState
+	purgePoliciesMu               sync.Mutex
+	purgePolicies                 atomic.Value // map[int64]PublishedPurgePolicy
 	sessionMu                     sync.RWMutex
 	sessionBindings               map[string]sessionAffinity
 	sessionSlotBufferEnabled      atomic.Bool
@@ -5484,6 +5486,9 @@ func (s *Store) Init(ctx context.Context) error {
 	}
 	if err := s.LoadPromptFilterNewAPIBindings(ctx); err != nil {
 		return fmt.Errorf("加载 NewAPI 平台绑定失败: %w", err)
+	}
+	if err := s.LoadPurgePolicies(ctx); err != nil {
+		return fmt.Errorf("加载提示词注入策略失败: %w", err)
 	}
 	s.startSchedulerOutboxConsumer(outboxWatermark)
 

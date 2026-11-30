@@ -199,7 +199,8 @@
   },
   "nav": {
     "qualityTest": "降智檢測",
-    "channelMonitor": "渠道監控"
+    "channelMonitor": "渠道監控",
+    "promptInjection": "提示詞注入"
   },
   "imageStudioPortal": {
     "quota": {
@@ -2459,5 +2460,35 @@
       "6": "週六",
       "7": "週日"
     }
+  },
+  "promptInjection": {
+    "title": "提示詞注入",
+    "description": "按 API Key 為上游請求附加系統指令。shadow 只記錄，不改寫請求；enforce 才會送出改寫後的請求。",
+    "saved": "策略已儲存",
+    "deleted": "策略已刪除",
+    "globalOption": "全局預設（未綁定的 Key 繼承）",
+    "boundKey": "綁定對象",
+    "mode": "運行模式",
+    "modeOff": "關閉",
+    "modeShadow": "影子（只記錄）",
+    "modeEnforce": "生效",
+    "marker": "模板標記",
+    "enabled": "啟用",
+    "boundMeta": "已發布第 {{version}} 版，模板 {{bytes}} 位元組，更新於 {{updated}}",
+    "unboundMeta": "該對象尚未設定策略",
+    "counts": "已綁定 Key：{{keys}}，全局預設：{{global}}",
+    "template": "模板正文",
+    "templateHint": "直接貼上 prompt-inject.md 即可；ChatML 信封會在渲染時自動修復。",
+    "preview": "預覽渲染",
+    "remove": "刪除策略",
+    "previewTitle": "渲染後的系統指令",
+    "previewBytes": "共 {{count}} 位元組",
+    "listTitle": "已設定策略",
+    "empty": "還沒有任何策略。先在上方選一個對象、填入模板並儲存。",
+    "colKey": "對象",
+    "colMode": "模式",
+    "colBytes": "位元組",
+    "colVersion": "版本",
+    "colUpdated": "更新時間"
   }
 }

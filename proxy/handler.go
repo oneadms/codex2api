@@ -27,6 +27,7 @@ import (
 	"github.com/codex2api/cache"
 	"github.com/codex2api/config"
 	"github.com/codex2api/database"
+	"github.com/codex2api/internal/purgeprompt"
 	"github.com/codex2api/security"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -4045,6 +4046,11 @@ func (h *Handler) Responses(c *gin.Context) {
 		rememberDaybreakRequest(c, rawBody)
 		rawBody, requestModel, mappedModel, mappingApplied = h.applyConfiguredModelMappingToBody(rawBody, supportedModels)
 	}
+	rawBody, err = h.applyPurgePolicy(c, purgeprompt.ProtocolResponses, rawBody)
+	if err != nil {
+		api.SendError(c, api.NewAPIError(api.ErrCodeInvalidRequest, "Prompt policy transform failed: "+err.Error(), api.ErrorTypeInvalidRequest))
+		return
+	}
 	rawBody, _ = normalizePortableResponsesCompactionHistory(rawBody)
 	setRawRequestBody(c, rawBody)
 
@@ -6197,6 +6203,11 @@ func (h *Handler) ResponsesCompact(c *gin.Context) {
 	// 先让全局/渠道映射看到客户端原始模型（包括 -openai-compact 别名）；
 	// 没有命中映射时，再按兼容规则剥离后缀。
 	rawBody, requestModel, mappedModel, mappingApplied := h.applyConfiguredCompactModelMappingToBody(rawBody, supportedModels)
+	rawBody, err = h.applyPurgePolicy(c, purgeprompt.ProtocolResponses, rawBody)
+	if err != nil {
+		api.SendError(c, api.NewAPIError(api.ErrCodeInvalidRequest, "Prompt policy transform failed: "+err.Error(), api.ErrorTypeInvalidRequest))
+		return
+	}
 	rawBody, _ = normalizePortableResponsesCompactionHistory(rawBody)
 	setRawRequestBody(c, rawBody)
 
@@ -7129,6 +7140,11 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error": gin.H{"message": "model 参数无效", "type": "invalid_request_error"},
 		})
+		return
+	}
+	rawBody, err = h.applyPurgePolicy(c, purgeprompt.ProtocolChat, rawBody)
+	if err != nil {
+		api.SendError(c, api.NewAPIError(api.ErrCodeInvalidRequest, "Prompt policy transform failed: "+err.Error(), api.ErrorTypeInvalidRequest))
 		return
 	}
 	if h.inspectPromptFilterOpenAI(c, rawBody, "/v1/chat/completions", model) {

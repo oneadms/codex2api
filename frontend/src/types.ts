@@ -4146,6 +4146,53 @@ export interface APIKeyRow {
   created_at: ISODateString
 }
 
+// Prompt injection policy bound to one API key (the dsh-purge port).
+// api_key_id 0 addresses the deployment default that unbound keys inherit.
+export type PurgePolicyMode = 'off' | 'shadow' | 'enforce'
+
+export interface PurgePolicySummary {
+  api_key_id: number
+  api_key_name?: string
+  enabled: boolean
+  mode: PurgePolicyMode
+  target: 'system'
+  marker: string
+  template_bytes: number
+  version: number
+  updated_at: ISODateString
+}
+
+export interface PurgePolicy {
+  api_key_id: number
+  enabled: boolean
+  mode: PurgePolicyMode
+  target: 'system'
+  marker: string
+  prefix: string
+  template: string
+  version: number
+  updated_at: ISODateString
+}
+
+export interface PurgePolicyListResponse {
+  policies: PurgePolicySummary[]
+  key_count: number
+  has_global: boolean
+}
+
+export interface PurgePolicyWriteRequest {
+  enabled: boolean
+  mode: PurgePolicyMode
+  marker: string
+  prefix: string
+  template: string
+}
+
+export interface PurgePolicyPreviewResponse {
+  instruction: string
+  bytes: number
+}
+
 export type APIKeysResponse = ApiListResponse<'keys', APIKeyRow>
 
 export type PromptFilterScope = 'inherit' | 'local_only' | 'off'

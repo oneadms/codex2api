@@ -1400,6 +1400,13 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 	api.POST("/prompt-filter/review/models", h.ListPromptReviewModels)
 	api.POST("/prompt-filter/rules/test", h.TestPromptFilterRulePattern)
 	api.GET("/prompt-filter/rules", h.GetPromptFilterRules)
+
+	// 未绑定的 Key 继承 api_key_id=0 的提示词注入策略。
+	api.GET("/purge-policies", h.ListPurgePolicies)
+	api.POST("/purge-policies/preview", h.PreviewPurgePolicy)
+	api.GET("/purge-policies/:api_key_id", h.GetPurgePolicy)
+	api.PUT("/purge-policies/:api_key_id", h.SavePurgePolicy)
+	api.DELETE("/purge-policies/:api_key_id", h.DeletePurgePolicy)
 	api.GET("/prompt-filter/newapi-bindings", h.ListPromptFilterNewAPIBindings)
 	api.POST("/prompt-filter/newapi-bindings", h.CreatePromptFilterNewAPIBinding)
 	api.GET("/prompt-filter/newapi-bindings/:api_key_id", h.GetPromptFilterNewAPIBinding)
@@ -9466,17 +9473,15 @@ func (h *Handler) DeleteAPIKey(c *gin.Context) {
 	if row, err := h.db.GetAPIKeyByID(ctx, id); err == nil && row != nil {
 		keyToInvalidate = row.Key
 	}
-	if err := h.db.DeleteAPIKey(ctx, id); err != nil {
+	if err := h.store.DeleteAPIKey(ctx, id); err != nil {
 		writeError(c, http.StatusInternalServerError, "删除失败: "+err.Error())
 		return
 	}
-	if h.store != nil {
-		h.store.SetAPIKeyAllowedGroups(id, nil)
-		h.store.SetAPIKeyNoAffinityGroups(id, nil)
-		h.store.SetAPIKeyAllowedPlans(id, nil)
-		h.store.SetAPIKeyUpstreamChannel(id, database.UpstreamChannelAuto)
-		h.store.RemovePromptFilterNewAPIBinding(id)
-	}
+	h.store.SetAPIKeyAllowedGroups(id, nil)
+	h.store.SetAPIKeyNoAffinityGroups(id, nil)
+	h.store.SetAPIKeyAllowedPlans(id, nil)
+	h.store.SetAPIKeyUpstreamChannel(id, database.UpstreamChannelAuto)
+	h.store.RemovePromptFilterNewAPIBinding(id)
 	h.invalidateAPIKeyRuntimeCaches(ctx, keyToInvalidate)
 	writeMessage(c, http.StatusOK, "已删除")
 }

@@ -215,7 +215,8 @@
     "images": "Images",
     "promptFilter": "Prompt Filter",
     "modelPricing": "Model Pricing",
-    "payloadRules": "Payload Rules"
+    "payloadRules": "Payload Rules",
+    "promptInjection": "Prompt injection"
   },
   "antigravity": {
     "pageTitle": "Antigravity Accounts",
@@ -7446,5 +7447,35 @@
       "6": "Saturday",
       "7": "Sunday"
     }
+  },
+  "promptInjection": {
+    "title": "Prompt injection",
+    "description": "Append system instructions to upstream requests per API key. Shadow logs the decision without rewriting the request; enforce forwards the rewritten request.",
+    "saved": "Policy saved",
+    "deleted": "Policy removed",
+    "globalOption": "Global default (inherited by unbound keys)",
+    "boundKey": "Binding",
+    "mode": "Mode",
+    "modeOff": "Off",
+    "modeShadow": "Shadow (record only)",
+    "modeEnforce": "Enforce",
+    "marker": "Template marker",
+    "enabled": "Enabled",
+    "boundMeta": "Published revision {{version}}, template {{bytes}} bytes, updated {{updated}}",
+    "unboundMeta": "No policy configured for this subject",
+    "counts": "Bound keys: {{keys}}, global default: {{global}}",
+    "template": "Template",
+    "templateHint": "Paste prompt-inject.md as-is; the ChatML envelope is repaired at render time.",
+    "preview": "Preview",
+    "remove": "Delete policy",
+    "previewTitle": "Rendered system instructions",
+    "previewBytes": "{{count}} bytes",
+    "listTitle": "Configured policies",
+    "empty": "No policy yet. Pick a subject above, paste a template, and save.",
+    "colKey": "Subject",
+    "colMode": "Mode",
+    "colBytes": "Bytes",
+    "colVersion": "Revision",
+    "colUpdated": "Updated"
   }
 }
