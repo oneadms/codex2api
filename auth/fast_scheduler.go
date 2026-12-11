@@ -14,6 +14,17 @@ var fastSchedulerTierOrder = []AccountHealthTier{
 	HealthTierRisky,
 }
 
+func fastSchedulerTierIndex(tier AccountHealthTier) int {
+	switch tier {
+	case HealthTierWarm:
+		return 1
+	case HealthTierRisky:
+		return 2
+	default:
+		return 0
+	}
+}
+
 type fastSchedulerEntry struct {
 	acc           *Account
 	dbID          int64
@@ -50,12 +61,15 @@ type FastScheduler struct {
 	// O(1) 改动并在这里打标，真正的重排推迟到下一次取号时按桶合并成一次。
 	// 号池上万时，"每次账号状态变更都整桶重排 + 全量重建位置索引"会把调度器
 	// 独占锁占满（批量导入是最容易触发的场景）。
-	unsorted   map[AccountHealthTier]bool
-	cursors    [3]atomic.Uint64
-	groupCheck func(apiKeyID int64, account *Account) bool
-	acquire    func(account *Account, concurrencyLimit int64) bool
-	generation uint64 // detects candidate invalidation while callbacks run without mu
-	metrics    *schedulerRuntimeMetrics
+	unsorted map[AccountHealthTier]bool
+	cursors  [3]atomic.Uint64
+	// quotaCursors 是 remaining_quota 模式在排序键退化（整段用量相同）时使用的
+	// 轮转游标。它与 cursors 分开，避免"有真实用量"的账号被退化账号的轮转带偏。
+	quotaCursors [3]atomic.Uint64
+	groupCheck   func(apiKeyID int64, account *Account) bool
+	acquire      func(account *Account, concurrencyLimit int64) bool
+	generation   uint64 // detects candidate invalidation while callbacks run without mu
+	metrics      *schedulerRuntimeMetrics
 	// retainUnavailable keeps dormant entries in sparse routing schedulers. The
 	// live Account snapshot still gates acquisition, but recovery no longer
 	// requires rebuilding every API-key sub-pool.
@@ -563,6 +577,17 @@ type fastSchedulerCandidate struct {
 	usage    float64
 }
 
+// quotaRangeUniform 报告一段已排序桶的配额排序键是否完全相同。只看首尾即可：
+// 桶按该键单调有序，首尾相等意味着整段相等。调用方持有 s.mu。
+func quotaRangeUniform(bucket []fastSchedulerEntry, rangeStart, rangeEnd int) bool {
+	if rangeEnd-rangeStart < 2 {
+		return true
+	}
+	first := bucket[rangeStart].acc.usagePercentForScheduling()
+	last := bucket[rangeEnd-1].acc.usagePercentForScheduling()
+	return first == last
+}
+
 // scanRangeLocked copies a bounded window while holding mu, then releases mu
 // for callbacks. Never read the bucket slice after a generation change: an
 // Update, Remove or concurrent selection may have moved its entries.
@@ -579,6 +604,13 @@ func (s *FastScheduler) scanRangeLocked(expectedTier AccountHealthTier, rangeSta
 		windowSize = 1 // retain deterministic affinity order
 	}
 	quotaMode := s.schedulerMode == "remaining_quota" || s.schedulerMode == "fill_first"
+	if s.schedulerMode == "remaining_quota" && affinityHash == nil && quotaRangeUniform(bucket, rangeStart, rangeEnd) {
+		// 配额模式的排序键是"已用配额百分比"。中转渠道（例如 Trae CN）没有 7d
+		// 用量观测，桶内取值全为 0，此时固定从队首取号会把流量全压到同一个账号，
+		// 直到把它打穿再换下一个——表现为"跑一阵子整池账号全部限流"。整段取值
+		// 相同说明排序键没有信息量，改用独立游标轮转把负载摊开。
+		start = int(s.quotaCursors[fastSchedulerTierIndex(expectedTier)].Add(1)-1) % rangeLen
+	}
 	for offset := 0; offset < rangeLen; {
 		var candidates [fastSchedulerCandidateWindow]fastSchedulerCandidate
 		count := 0

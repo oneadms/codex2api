@@ -66,7 +66,11 @@ func (h *Handler) payloadRuleIdentity(c *gin.Context) *PayloadRuleIdentity {
 	if row == nil {
 		return nil
 	}
-	id := &PayloadRuleIdentity{APIKeyID: row.ID, APIKeyName: strings.TrimSpace(row.Name)}
+	id := &PayloadRuleIdentity{
+		APIKeyID:      row.ID,
+		APIKeyName:    strings.TrimSpace(row.Name),
+		TraeCNChannel: row.Limits.ResolveUpstreamChannel() == database.UpstreamChannelTraeCN,
+	}
 	if h != nil && h.store != nil {
 		// 用 store 侧的允许组（组删除后会刷新，是权威源），再解析组名。
 		id.GroupIDs = h.store.GetAPIKeyAllowedGroups(row.ID)

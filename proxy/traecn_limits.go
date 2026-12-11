@@ -196,3 +196,39 @@ func traeCNQuotaCooldown() time.Duration {
 // traeCNWorkPoolSwitchCooldown 是「换池」用的短冷却：IDE 池刚报额度不足、Work 池还
 // 有积分时只挡一下，让重试尽快用 Work 端点，而不是把账号整整停 5 分钟。
 const traeCNWorkPoolSwitchCooldown = 5 * time.Second
+
+// isTraeCNGatewayTransientStatus 识别 TRAE 网关边缘的瞬时故障。
+//
+// 502/503/504 是 Trae 前置网关（不是模型服务）在排队、重启或回源超时时给出的
+// 状态码，响应体往往只有几十字节的非 JSON 文本。它描述的是这一跳链路，与账号
+// 额度、令牌、健康度都无关：同一个账号过一会儿再发就能成功。
+func isTraeCNGatewayTransientStatus(code int) bool {
+	return code == http.StatusBadGateway ||
+		code == http.StatusServiceUnavailable ||
+		code == http.StatusGatewayTimeout
+}
+
+// traeCNNonPenalizingUpstreamFailure 判断这次失败不该计入账号健康度。
+//
+// 网关 5xx 换号即可继续，若照常按 server 失败扣分（每次连击 -6、并发上限减半），
+// 高峰期一次抖动就会把整池账号逐个压到不可用，形成"502 之后所有号都死了"的雪崩。
+func traeCNNonPenalizingUpstreamFailure(account *auth.Account, statusCode int) bool {
+	if account == nil || !account.IsTraeCNAPI() {
+		return false
+	}
+	return isTraeCNGatewayTransientStatus(statusCode)
+}
+
+// shouldRetryTraeCNGatewayStatus 让 TRAE 链路在网关 5xx 时换号重试，不依赖全局
+// http_5xx 持续重试策略：那条策略是给 Codex 官方链路用的，TRAE 中转默认关闭时
+// 502 会直接透传给下游，客户端看到的就是"跑着跑着断了"。
+func shouldRetryTraeCNGatewayStatus(statusCode int, generalRetries *int, maxGeneralRetries int) bool {
+	if !isTraeCNGatewayTransientStatus(statusCode) {
+		return false
+	}
+	if generalRetries == nil || !retryBudgetAvailable(*generalRetries, maxGeneralRetries) {
+		return false
+	}
+	*generalRetries++
+	return true
+}

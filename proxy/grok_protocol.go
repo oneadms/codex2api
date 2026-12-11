@@ -2196,6 +2196,11 @@ func executeRelayStyleProtocolRequest(ctx context.Context, store *auth.Store, ac
 	if len(responsesBody) == 0 {
 		responsesBody = inboundBody
 	}
+	if account != nil && account.IsOpenAIResponsesAPI() {
+		if identity := PayloadRuleIdentityFromContext(ctx); identity != nil && identity.TraeCNChannel {
+			responsesBody = applyTraeCNPayloadRules(ctx, account, inbound, responsesBody, headers)
+		}
+	}
 	return ExecuteOpenAIResponsesRequest(ctx, account, responsesBody, proxyOverride, headers)
 }
 

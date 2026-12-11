@@ -106,10 +106,11 @@ type PayloadRule struct {
 // Account* 字段按 attempt 由 WithSelectedAccount 派生副本填充——重试换号后账号维度
 // 会变化，不能在共享实例上原地改。
 type PayloadRuleIdentity struct {
-	APIKeyID   int64
-	APIKeyName string
-	GroupIDs   []int64  // 该 Key 允许的账号组 ID（Key.AllowedGroupIDs）
-	GroupNames []string // 上述组 ID 解析出的组名
+	APIKeyID      int64
+	APIKeyName    string
+	GroupIDs      []int64  // 该 Key 允许的账号组 ID（Key.AllowedGroupIDs）
+	GroupNames    []string // 上述组 ID 解析出的组名
+	TraeCNChannel bool     // 请求是否固定路由到 TRAECN 渠道
 
 	// 本次 attempt 实际调度选中账号的维度（issue #410）。
 	AccountResolved   bool // 账号信息是否已填充；false 时带 account_* 门的规则 fail-closed

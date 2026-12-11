@@ -486,8 +486,8 @@ func accountRowGroupChannel(row *database.AccountRow) string {
 	return database.AccountGroupChannelCodex
 }
 
-// validateGroupChannelForRows 校验目标分组的渠道与账号平台一致(issue #487):
-// Codex 与 Grok 账号不得进入同一个分组。groupIDs 为空直接放行。
+// validateGroupChannelForRows 校验目标分组的渠道与账号平台一致(issue #487)。
+// OpenAI Responses 账号额外允许加入 TRAECN 分组，供 TRAECN Key 选择该上游。
 func (h *Handler) validateGroupChannelForRows(ctx context.Context, rows []*database.AccountRow, groupIDs []int64) error {
 	if len(groupIDs) == 0 || len(rows) == 0 {
 		return nil
@@ -507,12 +507,13 @@ func (h *Handler) validateGroupChannelForRows(ctx context.Context, rows []*datab
 			continue
 		}
 		accountChannel := accountRowGroupChannel(row)
+		openAIResponsesAccount := strings.EqualFold(strings.TrimSpace(row.GetCredential("upstream_type")), auth.UpstreamOpenAIResponses)
 		for _, groupID := range groupIDs {
 			groupChannel, ok := channelByID[groupID]
 			if !ok {
 				continue // 不存在的分组由既有校验负责报错
 			}
-			if groupChannel != accountChannel {
+			if groupChannel != accountChannel && !(openAIResponsesAccount && groupChannel == database.AccountGroupChannelTraeCN) {
 				return fmt.Errorf("分组「%s」是 %s 渠道分组,不能加入 %s 账号(账号 %d)",
 					nameByID[groupID], groupChannelDisplayName(groupChannel), groupChannelDisplayName(accountChannel), row.ID)
 			}

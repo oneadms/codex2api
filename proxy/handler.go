@@ -517,7 +517,18 @@ func antigravityChannelAccountFilter(model string) auth.AccountFilter {
 func traeCNChannelAccountFilter(model string) auth.AccountFilter {
 	model = strings.TrimSpace(model)
 	return func(account *auth.Account) bool {
-		if account == nil || !account.IsTraeCNAPI() {
+		if account == nil {
+			return false
+		}
+		if account.IsOpenAIResponsesAPI() {
+			routedModel := model
+			if mapped, ok := resolveAccountModelMappingForCandidates(account, model); ok && mapped != "" {
+				routedModel = mapped
+			}
+			return relayAccountSupportsModel(account, routedModel) &&
+				!account.IsModelRateLimited(model) && !account.IsModelRateLimited(routedModel)
+		}
+		if !account.IsTraeCNAPI() {
 			return false
 		}
 		routedModel := auth.TraeCNRequestModel(model)
@@ -2493,6 +2504,10 @@ func (h *Handler) reportStreamOutcomeFailure(account *auth.Account, outcome stre
 	// stream. Like the HTTP 503, it describes Google's shared pool rather than
 	// this credential.
 	if antigravityNonPenalizingUpstreamFailure(account, outcome.logStatusCode, responseFailedErrorBody(outcome.failurePayload)) {
+		return
+	}
+	// TRAE 网关的 502/503/504 同样只说明这一跳链路抖动，换号即可继续。
+	if traeCNNonPenalizingUpstreamFailure(account, outcome.logStatusCode) {
 		return
 	}
 	h.store.ReportRequestFailure(account, outcome.failureKind, d)
@@ -4650,7 +4665,9 @@ func (h *Handler) responsesValidated(c *gin.Context, validated responsesValidate
 					}
 				}
 
-				if kind := classifyHTTPFailure(resp.StatusCode); kind != "" && !antigravityRefreshFailed && !antigravityNonPenalizingUpstreamFailure(account, resp.StatusCode, errBody) {
+				if kind := classifyHTTPFailure(resp.StatusCode); kind != "" && !antigravityRefreshFailed &&
+					!antigravityNonPenalizingUpstreamFailure(account, resp.StatusCode, errBody) &&
+					!traeCNNonPenalizingUpstreamFailure(account, resp.StatusCode) {
 					h.store.ReportRequestFailure(account, kind, time.Duration(durationMs)*time.Millisecond)
 				}
 				h.store.Release(account)
@@ -4665,6 +4682,11 @@ func (h *Handler) responsesValidated(c *gin.Context, validated responsesValidate
 				}))
 				decision := h.applyCooldownForModel(account, resp.StatusCode, errBody, resp, attemptEffectiveModel)
 				shouldRetry := shouldRetryHTTPStatus(resp.StatusCode, errBody, &generalRetries, &rateLimitRetries, attemptMaxRetries, attemptMaxRateLimitRetries, continuousRetryPolicy)
+				if !shouldRetry && account.IsTraeCNAPI() {
+					// TRAE 网关 502/503/504 是这一跳链路的瞬时故障，直接换号继续，
+					// 不必等运维去打开全局 http_5xx 持续重试策略。
+					shouldRetry = shouldRetryTraeCNGatewayStatus(resp.StatusCode, &generalRetries, attemptMaxRetries)
+				}
 				usageTiers := resolveUsageServiceTiers("", serviceTier)
 				h.logUsageForRequest(c, &database.UsageLogInput{
 					AccountID:              account.ID(),
@@ -7532,7 +7554,9 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 					log.Printf("Antigravity OAuth refresh failed after upstream 401 (account=%d, endpoint=/v1/chat/completions): %v", account.ID(), refreshErr)
 				}
 			}
-			if kind := classifyHTTPFailure(resp.StatusCode); kind != "" && !antigravityNonPenalizingUpstreamFailure(account, resp.StatusCode, errBody) {
+			if kind := classifyHTTPFailure(resp.StatusCode); kind != "" &&
+				!antigravityNonPenalizingUpstreamFailure(account, resp.StatusCode, errBody) &&
+				!traeCNNonPenalizingUpstreamFailure(account, resp.StatusCode) {
 				h.store.ReportRequestFailure(account, kind, time.Duration(durationMs)*time.Millisecond)
 			}
 			SyncCodexUsageState(h.store, account, resp)
@@ -7548,6 +7572,9 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 			}))
 			decision := h.applyCooldownForModel(account, resp.StatusCode, errBody, resp, attemptEffectiveModel)
 			shouldRetry := shouldRetryHTTPStatus(resp.StatusCode, errBody, &generalRetries, &rateLimitRetries, maxRetries, attemptMaxRateLimitRetries, continuousRetryPolicy)
+			if !shouldRetry && account.IsTraeCNAPI() {
+				shouldRetry = shouldRetryTraeCNGatewayStatus(resp.StatusCode, &generalRetries, maxRetries)
+			}
 			usageTiers := resolveUsageServiceTiers("", serviceTier)
 			h.logUsageForRequest(c, &database.UsageLogInput{
 				AccountID:              account.ID(),
@@ -9464,10 +9491,22 @@ func (h *Handler) traeCNChannelModels() []string {
 	seen := make(map[string]struct{})
 	models := make([]string, 0)
 	for _, account := range h.store.Accounts() {
-		if account == nil || !account.IsTraeCNAPI() {
+		if account == nil {
 			continue
 		}
-		declared := auth.TraeCNPublicModels(account.TraeCNEffectiveModels())
+		var declared []string
+		switch {
+		case account.IsTraeCNAPI():
+			declared = auth.TraeCNPublicModels(account.TraeCNEffectiveModels())
+		case account.IsOpenAIResponsesAPI():
+			models := account.OpenAIResponsesModels()
+			declared = models
+			declared = append(declared, exactModelAliases(account.OpenAIResponsesModelMapping(), func(target string) bool {
+				return modelIDInList(target, models)
+			})...)
+		default:
+			continue
+		}
 		for _, model := range declared {
 			model = strings.TrimSpace(model)
 			key := strings.ToLower(model)

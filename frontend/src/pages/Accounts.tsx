@@ -2235,10 +2235,14 @@ export default function Accounts() {
     EMPTY_ACCOUNT_GROUP_FILTER,
   );
   const [allGroups, setAllGroups] = useState<AccountGroup[]>([]);
-  // 分组按渠道隔离(issue #487):Codex 页的所有分组选择器只出 codex 渠道分组;
-  // 管理器仍显示全部渠道(带徽标),徽标解析也用全量以兼容迁移前的跨渠道成员。
+  // 分组按渠道隔离(issue #487):普通 Codex 账号只出 codex 分组；Responses API 账号
+  // 也可加入 TRAECN 分组，供 TRAECN Key 复用 OpenAI Responses 上游。
   const codexGroups = useMemo(
     () => allGroups.filter((group) => group.channel === "codex"),
+    [allGroups],
+  );
+  const openAIResponsesGroups = useMemo(
+    () => allGroups.filter((group) => group.channel === "codex" || group.channel === "traecn"),
     [allGroups],
   );
   const [apiKeys, setAPIKeys] = useState<APIKeyRow[]>([]);
@@ -3160,6 +3164,16 @@ export default function Accounts() {
     () => allAccounts.filter((account) => !account.grok_api),
     [allAccounts],
   );
+  const selectedGroupAccounts = useMemo(
+    () => accounts.filter((account) => selected.has(account.id)),
+    [accounts, selected],
+  );
+  const batchAccountGroups =
+    selectedGroupAccounts.length > 0 &&
+    selectedGroupAccounts.length === selected.size &&
+    selectedGroupAccounts.every((account) => account.openai_responses_api)
+      ? openAIResponsesGroups
+      : codexGroups;
   const accountPageIDsKey = useMemo(
     () => accounts.map((account) => account.id).join(","),
     [accounts],
@@ -10559,7 +10573,11 @@ export default function Accounts() {
                           </div>
                           <div className="mt-3">
                             <AccountGroupMultiSelect
-                              groups={codexGroups}
+                              groups={
+                                editingAccount?.openai_responses_api
+                                  ? openAIResponsesGroups
+                                  : codexGroups
+                              }
                               value={editGroupIds}
                               onChange={setEditGroupIds}
                               allLabel={t("accounts.groupsUnbound")}
@@ -10693,7 +10711,11 @@ export default function Accounts() {
                 </Button>
               </div>
               <AccountGroupMultiSelect
-                groups={codexGroups}
+                groups={
+                  quickGroupAccount?.openai_responses_api
+                    ? openAIResponsesGroups
+                    : codexGroups
+                }
                 value={quickGroupIds}
                 onChange={setQuickGroupIds}
                 allLabel={t("accounts.groupsUnbound")}
@@ -11191,7 +11213,7 @@ export default function Accounts() {
                 </div>
                 <div className="mt-3">
                   <AccountGroupMultiSelect
-                    groups={codexGroups}
+                    groups={batchAccountGroups}
                     value={batchGroupIds}
                     onChange={setBatchGroupIds}
                     allLabel={t(

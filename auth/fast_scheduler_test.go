@@ -963,6 +963,27 @@ func TestFastSchedulerRemainingQuotaSortOrder(t *testing.T) {
 	}
 }
 
+func TestFastSchedulerRemainingQuotaRotatesWhenUsageIsUnknown(t *testing.T) {
+	accounts := []*Account{
+		{DBID: 1, AccessToken: "token-1", Status: StatusReady, HealthTier: HealthTierHealthy, BaseConcurrencyEffective: 1, DynamicConcurrencyLimit: 1},
+		{DBID: 2, AccessToken: "token-2", Status: StatusReady, HealthTier: HealthTierHealthy, BaseConcurrencyEffective: 1, DynamicConcurrencyLimit: 1},
+		{DBID: 3, AccessToken: "token-3", Status: StatusReady, HealthTier: HealthTierHealthy, BaseConcurrencyEffective: 1, DynamicConcurrencyLimit: 1},
+	}
+	scheduler := NewFastScheduler(1, "remaining_quota")
+	scheduler.Rebuild(accounts)
+
+	for _, want := range []int64{1, 2, 3} {
+		account := scheduler.Acquire()
+		if account == nil {
+			t.Fatal("Acquire() returned nil")
+		}
+		if account.DBID != want {
+			t.Fatalf("Acquire() picked dbID=%d, want %d", account.DBID, want)
+		}
+		scheduler.Release(account)
+	}
+}
+
 func TestFastSchedulerPrefersLowerOccupiedWhenUsageTied(t *testing.T) {
 	busy := &Account{
 		DBID:                     1,

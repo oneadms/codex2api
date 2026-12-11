@@ -1,0 +1,75 @@
+package proxy
+
+import (
+	"context"
+	"net/http"
+	"testing"
+
+	"github.com/codex2api/auth"
+	"github.com/codex2api/database"
+	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
+)
+
+func TestTraeCNChannelUsesOpenAIResponsesAccountAndInjectsInstructions(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	withPayloadRules(t, `{"override":[{"models":["gpt-4.1-direct"],"params":{"instructions":"TRAECN injected prompt"}}]}`)
+	var seenPath, seenAuth string
+	var seenBody []byte
+	upstream := newOpenAIResponsesSSEUpstream(&seenPath, &seenAuth, &seenBody)
+	defer upstream.Close()
+
+	store := newOpenAIResponsesRelayStore(upstream.URL)
+	defer store.Stop()
+	handler := NewHandler(store, nil, nil, nil)
+	request := []byte(`{"model":"gpt-4.1-direct","instructions":"client prompt","input":"Say hi","stream":true}`)
+	recorder := invokeResponsesHandlerWithContext(t, func(c *gin.Context) {
+		c.Set(contextAPIKeyRow, &database.APIKeyRow{
+			ID:     92030,
+			Limits: database.APIKeyLimits{UpstreamChannel: database.UpstreamChannelTraeCN},
+		})
+	}, handler.Responses, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if seenPath != "/v1/responses" || seenAuth != "Bearer sk-direct" {
+		t.Fatalf("upstream path=%q auth=%q", seenPath, seenAuth)
+	}
+	if got := gjson.GetBytes(seenBody, "instructions").String(); got != "TRAECN injected prompt" {
+		t.Fatalf("upstream instructions=%q", got)
+	}
+}
+
+func TestTraeCNPayloadRulesLiftChatSystemPromptForOpenAIResponsesAccount(t *testing.T) {
+	withPayloadRules(t, `{"append":[{"params":{"instructions":"injected guard"}}]}`)
+	account := &auth.Account{
+		UpstreamType: auth.UpstreamOpenAIResponses,
+		BaseURL:      "https://responses.example",
+		APIKey:       "sk-test",
+		Models:       []string{"gpt-4.1-direct"},
+	}
+	ctx := WithPayloadRuleIdentity(context.Background(), &PayloadRuleIdentity{TraeCNChannel: true})
+	body := []byte(`{"model":"gpt-4.1-direct","input":[{"role":"system","content":"client system prompt"},{"role":"user","content":"hello"}]}`)
+	got := applyTraeCNPayloadRules(ctx, account, GrokProtocolChatCompletions, body, http.Header{})
+
+	if prompt := gjson.GetBytes(got, "instructions").String(); prompt != "client system prompt\n\ninjected guard" {
+		t.Fatalf("instructions=%q", prompt)
+	}
+	if input := gjson.GetBytes(got, "input").Array(); len(input) != 1 || input[0].Get("role").String() != "user" {
+		t.Fatalf("input=%s", gjson.GetBytes(got, "input").Raw)
+	}
+}
+
+func TestTraeCNGatewayFailuresRetryWithoutPenalizingAccount(t *testing.T) {
+	account := &auth.Account{UpstreamType: auth.UpstreamTraeCN, AccessToken: "AT"}
+	for _, status := range []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout} {
+		retries := 0
+		if !shouldRetryTraeCNGatewayStatus(status, &retries, 2) || retries != 1 {
+			t.Errorf("status %d did not consume a retry", status)
+		}
+		if !traeCNNonPenalizingUpstreamFailure(account, status) {
+			t.Errorf("status %d should not count against a Trae account", status)
+		}
+	}
+}

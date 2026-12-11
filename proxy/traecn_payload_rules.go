@@ -30,9 +30,12 @@ func applyTraeCNPayloadRules(ctx context.Context, account *auth.Account, inbound
 		ruleBody, remainingInput = normalizeTraeCNPayloadRuleInstructions(canonical)
 	}
 	RecordObservedInstructions(ruleBody, headers)
-	// Match the provider's effective config name, while leaving model in the
-	// body untouched: changing it here would apply TRAE aliases a second time.
-	model := traeCNUsageEffectiveModel(account, gjson.GetBytes(canonical, "model").String())
+	// Trae uses its provider config name for rule matching; a Responses API
+	// account keeps the already-resolved request model.
+	model := strings.TrimSpace(gjson.GetBytes(canonical, "model").String())
+	if account != nil && account.IsTraeCNAPI() {
+		model = traeCNUsageEffectiveModel(account, model)
+	}
 	rewritten := ApplyPayloadRulesToBody(ruleBody, model, headers, PayloadRuleIdentityFromContext(ctx))
 	if bytes.Equal(rewritten, ruleBody) {
 		return canonical

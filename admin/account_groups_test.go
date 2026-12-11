@@ -340,3 +340,41 @@ func TestBatchUpdateAccountsMovesNonCodexAccountsIntoChannelGroup(t *testing.T) 
 		}
 	}
 }
+
+func TestBatchUpdateAllowsOpenAIResponsesAccountInTraeCNGroup(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newTestAdminDB(t)
+	ctx := context.Background()
+	handler := &Handler{db: db}
+
+	created := invokeAccountGroupHandler(t, http.MethodPost, "/api/admin/account-groups", nil,
+		`{"name":"trae-responses","channel":"traecn"}`, handler.CreateAccountGroup)
+	if created.Code != http.StatusOK {
+		t.Fatalf("create group status = %d: %s", created.Code, created.Body.String())
+	}
+	var group struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &group); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+	accountID, err := db.InsertOpenAIResponsesAccount(ctx, "responses", map[string]interface{}{
+		"upstream_type": auth.UpstreamOpenAIResponses,
+		"base_url":      "https://responses.example",
+		"api_key":       "sk-test",
+		"models":        []string{"gpt-4.1-direct"},
+	}, "")
+	if err != nil {
+		t.Fatalf("insert Responses API account: %v", err)
+	}
+
+	recorder := invokeAccountGroupHandler(t, http.MethodPost, "/api/admin/accounts/batch-update", nil,
+		fmt.Sprintf(`{"ids":[%d],"group_ids":[%d]}`, accountID, group.ID), handler.BatchUpdateAccounts)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("move Responses API account status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	groupIDs, err := db.GetAccountGroupIDs(ctx, accountID)
+	if err != nil || len(groupIDs) != 1 || groupIDs[0] != group.ID {
+		t.Fatalf("account groups = %v (err %v), want [%d]", groupIDs, err, group.ID)
+	}
+}
