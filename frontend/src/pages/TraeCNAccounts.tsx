@@ -37,6 +37,7 @@ import type {
   AccountLiveStateResponse,
   AccountOperationSelector,
   AccountRow,
+  AddOpenAIResponsesAccountRequest,
   AddTraeCNAccountsResponse,
   TraeCNCreditsPoolMode,
   TraeCNImportItem,
@@ -774,6 +775,17 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
   const [usageRevision, setUsageRevision] = useState(0);
   const { accountUsage, usageError } = useTraeCNAccountUsage(creditAccountIDs, usageRevision);
   const [showAdd, setShowAdd] = useState(false);
+  const [showResponsesAdd, setShowResponsesAdd] = useState(false);
+  const [responsesForm, setResponsesForm] = useState<AddOpenAIResponsesAccountRequest>({
+    base_url: "https://api.openai.com",
+    api_key: "",
+    models: [],
+    proxy_url: "",
+    group_ids: [],
+  });
+  const [responsesModelDraft, setResponsesModelDraft] = useState("");
+  const [responsesModelsLoading, setResponsesModelsLoading] = useState(false);
+  const [responsesAdding, setResponsesAdding] = useState(false);
   const [addMethod, setAddMethod] = useState<"oauth" | "rt" | "json">("oauth");
   const [addForm, setAddForm] = useState({ name: "", refreshTokens: "", host: DEFAULT_HOST, proxyURL: "", groupIDs: [] as number[], enabled: true });
   const [addResult, setAddResult] = useState<AddTraeCNAccountsResponse | null>(null);
@@ -899,6 +911,68 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
     resetOAuthSession();
     setAddMethod("oauth");
     setShowAdd(true);
+  };
+
+  const openResponsesAdd = () => {
+    setResponsesForm({
+      base_url: "https://api.openai.com",
+      api_key: "",
+      models: [],
+      proxy_url: "",
+      group_ids: traeGroups[0] ? [traeGroups[0].id] : [],
+    });
+    setResponsesModelDraft("");
+    setShowResponsesAdd(true);
+  };
+
+  const addResponsesModels = (value: string) => {
+    const models = value
+      .split(/[\n,\r\t]+/)
+      .map((model) => model.trim())
+      .filter(Boolean);
+    if (models.length === 0) return;
+    setResponsesForm((form) => ({
+      ...form,
+      models: [...new Set([...form.models, ...models])],
+    }));
+    setResponsesModelDraft("");
+  };
+
+  const fetchResponsesModels = async () => {
+    if (!responsesForm.api_key.trim()) return;
+    setResponsesModelsLoading(true);
+    try {
+      const result = await api.fetchOpenAIResponsesModels({
+        base_url: responsesForm.base_url,
+        api_key: responsesForm.api_key,
+        proxy_url: responsesForm.proxy_url,
+      });
+      setResponsesForm((form) => ({
+        ...form,
+        base_url: result.base_url || form.base_url,
+        models: result.models ?? [],
+      }));
+      showToast(t("accounts.openaiModelsFetchSuccess", { count: result.models?.length ?? 0 }));
+    } catch (fetchError) {
+      showToast(t("accounts.openaiModelsFetchFailed", { error: getErrorMessage(fetchError) }), "error");
+    } finally {
+      setResponsesModelsLoading(false);
+    }
+  };
+
+  const submitResponsesAccount = async () => {
+    if (!responsesForm.api_key.trim() || responsesForm.models.length === 0) return;
+    setResponsesAdding(true);
+    try {
+      const result = await api.addOpenAIResponsesAccount(responsesForm);
+      showToast(result.warning || t("traecn.responsesAccountAdded"), result.warning ? "warning" : "success");
+      setShowResponsesAdd(false);
+      await reload(true);
+    } catch (submitError) {
+      showToast(t("accounts.addFailed", { error: getErrorMessage(submitError) }), "error");
+    } finally {
+      setResponsesAdding(false);
+    }
   };
 
   const resetOAuthSession = () => {
@@ -1549,6 +1623,7 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
               {exporting ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
               {t("traecn.exportAccounts")}
             </Button>
+            <Button variant="outline" onClick={openResponsesAdd}><Plus className="size-4" />{t("traecn.addResponsesAccount")}</Button>
             <Button onClick={openAdd}><Plus className="size-4" />{t("traecn.addAccount")}</Button>
           </div>
         }
@@ -1847,6 +1922,72 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
           <div className="space-y-1.5"><span className="text-xs font-semibold text-muted-foreground">{t("accounts.importGroupsLabel")}</span><AccountGroupMultiSelect groups={traeGroups} value={addForm.groupIDs} onChange={(value) => setAddForm((form) => ({ ...form, groupIDs: value }))} placeholder={t("accounts.importGroupsPlaceholder")} emptyLabel={t("accounts.groupsNone")} selectedLabel={t("accounts.groupsSelected", { count: addForm.groupIDs.length })} /></div>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={addForm.enabled} onChange={(event) => setAddForm((form) => ({ ...form, enabled: event.target.checked }))} className="size-4 accent-primary" />{t("traecn.enableOnImport")}</label>
           {addResult ? <ImportResult result={addResult} /> : null}
+        </div>
+      </Modal>
+
+      <Modal
+        show={showResponsesAdd}
+        title={t("traecn.addResponsesTitle")}
+        contentClassName="sm:max-w-[680px]"
+        onClose={() => { if (!responsesAdding) setShowResponsesAdd(false); }}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setShowResponsesAdd(false)} disabled={responsesAdding}>{t("common.cancel")}</Button>
+            <Button onClick={() => void submitResponsesAccount()} disabled={responsesAdding || !responsesForm.api_key.trim() || responsesForm.models.length === 0}>
+              {responsesAdding ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-4" />}
+              {responsesAdding ? t("traecn.adding") : t("accounts.addAccount")}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <div className="rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+            {t("traecn.addResponsesHint")}
+          </div>
+          <label className="block space-y-1.5">
+            <span className="text-xs font-semibold text-muted-foreground">{t("accounts.openaiNameLabel")}</span>
+            <Input value={responsesForm.name ?? ""} onChange={(event) => setResponsesForm((form) => ({ ...form, name: event.target.value }))} placeholder={t("accounts.openaiNamePlaceholder")} />
+          </label>
+          <label className="block space-y-1.5">
+            <span className="text-xs font-semibold text-muted-foreground">{t("accounts.openaiBaseUrl")} *</span>
+            <Input value={responsesForm.base_url} onChange={(event) => setResponsesForm((form) => ({ ...form, base_url: event.target.value }))} placeholder="https://api.openai.com" />
+          </label>
+          <label className="block space-y-1.5">
+            <span className="text-xs font-semibold text-muted-foreground">{t("accounts.openaiApiKey")} *</span>
+            <Input type="password" value={responsesForm.api_key} onChange={(event) => setResponsesForm((form) => ({ ...form, api_key: event.target.value }))} placeholder="sk-..." />
+          </label>
+          <label className="block space-y-1.5">
+            <span className="text-xs font-semibold text-muted-foreground">{t("traecn.proxyLabel")}</span>
+            <Input value={responsesForm.proxy_url} onChange={(event) => setResponsesForm((form) => ({ ...form, proxy_url: event.target.value }))} placeholder="http://127.0.0.1:7890" />
+          </label>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-muted-foreground">{t("accounts.openaiModels")} *</span>
+              <Button type="button" variant="outline" size="sm" onClick={() => void fetchResponsesModels()} disabled={responsesModelsLoading || !responsesForm.api_key.trim()}>
+                <RefreshCw className={cn("size-3.5", responsesModelsLoading && "animate-spin")} />
+                {responsesModelsLoading ? t("accounts.openaiModelsFetching") : t("accounts.openaiModelsFetch")}
+              </Button>
+            </div>
+            <div className="flex gap-2">
+              <Input value={responsesModelDraft} onChange={(event) => setResponsesModelDraft(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addResponsesModels(responsesModelDraft); } }} onPaste={(event) => { const value = event.clipboardData.getData("text"); if (parseLines(value).length > 1) { event.preventDefault(); addResponsesModels(value); } }} placeholder={t("accounts.openaiModelsPlaceholder")} />
+              <Button type="button" variant="outline" onClick={() => addResponsesModels(responsesModelDraft)} disabled={!responsesModelDraft.trim()}>{t("accounts.openaiModelsAdd")}</Button>
+            </div>
+            {responsesForm.models.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {responsesForm.models.map((model) => (
+                  <Badge key={model} variant="secondary" className="gap-1">
+                    {model}
+                    <button type="button" aria-label={`Remove ${model}`} onClick={() => setResponsesForm((form) => ({ ...form, models: form.models.filter((value) => value !== model) }))}><X className="size-3" /></button>
+                  </Badge>
+                ))}
+              </div>
+            ) : <p className="text-xs text-muted-foreground">{t("accounts.openaiModelsEmpty")}</p>}
+          </div>
+          <div className="space-y-1.5">
+            <span className="text-xs font-semibold text-muted-foreground">{t("accounts.importGroupsLabel")}</span>
+            <AccountGroupMultiSelect groups={traeGroups} value={responsesForm.group_ids ?? []} onChange={(value) => setResponsesForm((form) => ({ ...form, group_ids: value }))} placeholder={t("accounts.importGroupsPlaceholder")} emptyLabel={t("accounts.groupsNone")} selectedLabel={t("accounts.groupsSelected", { count: responsesForm.group_ids?.length ?? 0 })} />
+            {traeGroups.length === 0 ? <p className="text-xs text-amber-600">{t("traecn.addResponsesNoGroup")}</p> : null}
+          </div>
         </div>
       </Modal>
 

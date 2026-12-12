@@ -79,6 +79,48 @@ func TestOpenAIResponsesCodexClientMetadataModeLifecycle(t *testing.T) {
 	assertOpenAIResponsesMetadataMode(t, db, store, added.ID, auth.CodexClientMetadataModeOff)
 }
 
+func TestAddOpenAIResponsesAccountCanJoinTraeCNGroup(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newTestAdminDB(t)
+	store := auth.NewStore(db, nil, nil)
+	t.Cleanup(store.Stop)
+	handler := &Handler{db: db, store: store}
+
+	created := invokeAccountGroupHandler(t, http.MethodPost, "/api/admin/account-groups", nil,
+		`{"name":"traecn-responses","channel":"traecn"}`, handler.CreateAccountGroup)
+	if created.Code != http.StatusOK {
+		t.Fatalf("create TRAECN group status = %d: %s", created.Code, created.Body.String())
+	}
+	var group struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &group); err != nil {
+		t.Fatalf("decode group response: %v", err)
+	}
+
+	recorder := invokeOpenAIResponsesJSONHandler(t, http.MethodPost, "/api/admin/accounts/openai-responses", nil,
+		addOpenAIResponsesAccountReq{
+			Name:     "responses-traecn",
+			BaseURL:  "https://responses.example",
+			APIKey:   "sk-traecn-test",
+			Models:   []string{"gpt-4.1"},
+			GroupIDs: json.RawMessage(fmt.Sprintf("[%d]", group.ID)),
+		}, handler.AddOpenAIResponsesAccount)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("add Responses API account status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var added struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &added); err != nil {
+		t.Fatalf("decode account response: %v", err)
+	}
+	groupIDs, err := db.GetAccountGroupIDs(context.Background(), added.ID)
+	if err != nil || len(groupIDs) != 1 || groupIDs[0] != group.ID {
+		t.Fatalf("account groups = %v (err %v), want [%d]", groupIDs, err, group.ID)
+	}
+}
+
 func TestAddOpenAIResponsesCodexClientMetadataModeDefaultsAndValidation(t *testing.T) {
 	t.Run("omitted defaults to auto", func(t *testing.T) {
 		gin.SetMode(gin.TestMode)

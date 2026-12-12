@@ -4394,6 +4394,7 @@ type addOpenAIResponsesAccountReq struct {
 	APIKey                     string            `json:"api_key"`
 	BalanceQueryURL            string            `json:"balance_query_url"`
 	Models                     []string          `json:"models"`
+	GroupIDs                   json.RawMessage   `json:"group_ids"`
 	ModelMapping               string            `json:"model_mapping"`
 	CodexClientMetadataMode    *string           `json:"codex_client_metadata_mode"`
 	CodexPassthroughMode       *string           `json:"codex_passthrough_mode"`
@@ -4495,6 +4496,18 @@ func (h *Handler) AddOpenAIResponsesAccount(c *gin.Context) {
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
+	groupIDs, err := h.resolveImportGroupIDsJSON(ctx, req.GroupIDs)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(groupIDs) > 0 {
+		row := &database.AccountRow{Credentials: map[string]interface{}{"upstream_type": auth.UpstreamOpenAIResponses}}
+		if err := h.validateGroupChannelForRows(ctx, []*database.AccountRow{row}, groupIDs); err != nil {
+			writeError(c, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 
 	existing, err := h.db.GetAllOpenAIAPIKeys(ctx)
 	if err != nil {
@@ -4549,11 +4562,16 @@ func (h *Handler) AddOpenAIResponsesAccount(c *gin.Context) {
 		Email:                      baseURL,
 		PlanType:                   "api",
 	})
+	groupWarning := ""
+	if err := h.bindImportedAccountGroups(ctx, []int64{id}, groupIDs); err != nil {
+		groupWarning = "账号已添加，但绑定分组失败: " + err.Error()
+	}
 
 	security.SecurityAuditLog("OPENAI_RESPONSES_ACCOUNT_ADDED", fmt.Sprintf("account_id=%d models=%d ip=%s", id, len(models), c.ClientIP()))
 	c.JSON(http.StatusOK, gin.H{
 		"message": "成功添加 OpenAI Responses API 账号",
 		"id":      id,
+		"warning": groupWarning,
 	})
 }
 
