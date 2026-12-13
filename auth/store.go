@@ -256,6 +256,8 @@ type Account struct {
 	// Trae CN OAuth metadata (upstream_type=traecn).
 	TraeCNHost   string
 	TraeCNUserID string
+	// TraeCNUpstream 表示该 Responses 上游由 TRAECN 页面添加，归入 TRAECN 渠道。
+	TraeCNUpstream bool
 	// TraeCNDeviceMachineID / TraeCNDeviceID 是绑定到该账号的设备码（一账号一份，
 	// 见 traecn_device.go）。Trae 有风控：多账号共用设备码会被识别为同机批量登录，
 	// 所以这两个值只属于当前账号，出站请求不再使用主机探测到的设备码。
@@ -5660,6 +5662,7 @@ func (s *Store) buildAccountFromRow(ctx context.Context, row *database.AccountRo
 		AntigravityProjectID:         strings.TrimSpace(row.GetCredential("project_id")),
 		TraeCNHost:                   strings.TrimSpace(row.GetCredential("traecn_host")),
 		TraeCNUserID:                 strings.TrimSpace(row.GetCredential("traecn_user_id")),
+		TraeCNUpstream:               row.GetCredentialBool(TraeCNUpstreamCredentialKey),
 		TraeCNDeviceMachineID:        strings.TrimSpace(row.GetCredential(TraeCNMachineIDCredentialKey)),
 		TraeCNDeviceID:               strings.TrimSpace(row.GetCredential(TraeCNDeviceIDCredentialKey)),
 		TraeCNDeviceMarketUserID:     strings.TrimSpace(row.GetCredential(TraeCNMarketUserIDCredentialKey)),

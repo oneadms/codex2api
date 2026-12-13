@@ -228,6 +228,65 @@ func TestSQLiteListAccountListProjectionByChannel(t *testing.T) {
 	}
 }
 
+// TRAECN 页面添加的 Responses 上游带 traecn_upstream 标记：TRAECN 渠道要能
+// 查到它，Codex 渠道要排除它。
+func TestSQLiteTraeCNUpstreamOpenAIResponsesChannel(t *testing.T) {
+	db, err := New("sqlite", filepath.Join(t.TempDir(), "traecn-responses-upstream.db"))
+	if err != nil {
+		t.Fatalf("New(sqlite) error: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	traeResponsesID, err := db.InsertOpenAIResponsesAccount(ctx, "traecn-responses", map[string]interface{}{
+		"upstream_type":   "openai_responses",
+		"base_url":        "https://responses.example",
+		"api_key":         "sk-traecn",
+		"models":          []string{"gpt-4.1"},
+		"traecn_upstream": true,
+	}, "")
+	if err != nil {
+		t.Fatalf("insert TRAECN Responses account: %v", err)
+	}
+	codexResponsesID, err := db.InsertOpenAIResponsesAccount(ctx, "codex-responses", map[string]interface{}{
+		"upstream_type": "openai_responses",
+		"base_url":      "https://responses.example",
+		"api_key":       "sk-codex",
+		"models":        []string{"gpt-4.1"},
+	}, "")
+	if err != nil {
+		t.Fatalf("insert Codex Responses account: %v", err)
+	}
+
+	for name, tt := range map[string]struct {
+		channel string
+		wantID  int64
+	}{
+		"traecn": {channel: UpstreamChannelTraeCN, wantID: traeResponsesID},
+		"codex":  {channel: UpstreamChannelCodex, wantID: codexResponsesID},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rows, err := db.ListAccountListProjection(ctx, tt.channel)
+			if err != nil {
+				t.Fatalf("ListAccountListProjection(%q) error: %v", tt.channel, err)
+			}
+			if len(rows) != 1 || rows[0].ID != tt.wantID {
+				t.Fatalf("ListAccountListProjection(%q) = %+v, want id %d", tt.channel, rows, tt.wantID)
+			}
+			if got := rows[0].GetCredentialBool("traecn_upstream"); got != (tt.channel == UpstreamChannelTraeCN) {
+				t.Fatalf("traecn_upstream = %v, want %v", got, tt.channel == UpstreamChannelTraeCN)
+			}
+			active, err := db.ListActiveByChannel(ctx, tt.channel)
+			if err != nil {
+				t.Fatalf("ListActiveByChannel(%q) error: %v", tt.channel, err)
+			}
+			if len(active) != 1 || active[0].ID != tt.wantID {
+				t.Fatalf("ListActiveByChannel(%q) = %+v, want id %d", tt.channel, active, tt.wantID)
+			}
+		})
+	}
+}
+
 func TestReplaceAccountCredentialsCASUpdatesCanonicalFamily(t *testing.T) {
 	db, err := New("sqlite", filepath.Join(t.TempDir(), "antigravity-family-cas.db"))
 	if err != nil {

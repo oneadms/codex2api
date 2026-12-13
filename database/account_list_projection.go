@@ -14,6 +14,7 @@ import (
 func (db *DB) ListAccountListProjection(ctx context.Context, channel string) ([]*AccountRow, error) {
 	where := `status <> 'deleted' AND COALESCE(error_message, '') <> 'deleted'`
 	upstreamExpr := `LOWER(COALESCE(credentials->>'upstream_type', ''))`
+	traecnUpstreamExpr := `LOWER(COALESCE(credentials->>'traecn_upstream', 'false'))`
 	fromClause := `FROM accounts
 		CROSS JOIN LATERAL jsonb_to_record(accounts.credentials) AS account_public(
 			upstream_type text, email text, base_url text, plan_type text,
@@ -24,6 +25,7 @@ func (db *DB) ListAccountListProjection(ctx context.Context, channel string) ([]
 			traecn_host text, traecn_user_id text,
 			traecn_upstream_models jsonb, traecn_model_allowlist jsonb,
 			traecn_model_allowlist_set boolean, traecn_models_synced_at text,
+			traecn_upstream boolean,
 			claude_usage_probe_at text, claude_usage_probe_error text,
 			claude_auth_kind text,
 			subscription_expires_at text, subscription_sync_state text, subscription_grace_until text
@@ -50,6 +52,7 @@ func (db *DB) ListAccountListProjection(ctx context.Context, channel string) ([]
 		COALESCE(account_public.traecn_model_allowlist, '[]'::jsonb)::text,
 		COALESCE(account_public.traecn_model_allowlist_set, false),
 		COALESCE(account_public.traecn_models_synced_at, ''),
+		COALESCE(account_public.traecn_upstream, false),
 		COALESCE(account_public.claude_usage_probe_at, ''),
 		COALESCE(account_public.claude_usage_probe_error, ''),
 		COALESCE(account_public.claude_auth_kind, ''),
@@ -58,6 +61,7 @@ func (db *DB) ListAccountListProjection(ctx context.Context, channel string) ([]
 		COALESCE(account_public.subscription_grace_until, '')`
 	if db.isSQLite() {
 		upstreamExpr = `LOWER(COALESCE(json_extract(credentials, '$.upstream_type'), ''))`
+		traecnUpstreamExpr = `LOWER(COALESCE(json_extract(credentials, '$.traecn_upstream'), 'false'))`
 		fromClause = `FROM accounts`
 		credentialColumns = `
 			COALESCE(json_extract(credentials, '$.upstream_type'), ''),
@@ -81,6 +85,7 @@ func (db *DB) ListAccountListProjection(ctx context.Context, channel string) ([]
 			COALESCE(json_extract(credentials, '$.traecn_model_allowlist'), '[]'),
 			CASE WHEN COALESCE(json_extract(credentials, '$.traecn_model_allowlist_set'), 0) <> 0 THEN 1 ELSE 0 END,
 			COALESCE(json_extract(credentials, '$.traecn_models_synced_at'), ''),
+			CASE WHEN COALESCE(json_extract(credentials, '$.traecn_upstream'), 0) <> 0 THEN 1 ELSE 0 END,
 			COALESCE(json_extract(credentials, '$.claude_usage_probe_at'), ''),
 			COALESCE(json_extract(credentials, '$.claude_usage_probe_error'), ''),
 			COALESCE(json_extract(credentials, '$.claude_auth_kind'), ''),
@@ -88,7 +93,7 @@ func (db *DB) ListAccountListProjection(ctx context.Context, channel string) ([]
 			COALESCE(json_extract(credentials, '$.subscription_sync_state'), ''),
 			COALESCE(json_extract(credentials, '$.subscription_grace_until'), '')`
 	}
-	where += accountChannelFilterSQL(channel, upstreamExpr)
+	where += accountChannelFilterSQL(channel, upstreamExpr, traecnUpstreamExpr)
 	query := `SELECT id, name, type, proxy_url, status, cooldown_reason, cooldown_until,
 		COALESCE(error_message, ''), COALESCE(enabled, true), COALESCE(locked, false),
 		score_bias_override, base_concurrency_override, COALESCE(tags, '[]'), created_at, updated_at,
@@ -131,6 +136,7 @@ func scanAccountListProjection(scanner accountProjectionScanner) (*AccountRow, e
 	var traeCNUpstreamModelsRaw, traeCNModelAllowlistRaw interface{}
 	var traeCNModelAllowlistSet bool
 	var traeCNModelsSyncedAt string
+	var traeCNUpstream bool
 	var claudeUsageProbeAt, claudeUsageProbeError, claudeAuthKind string
 	var subscriptionExpiresAt, subscriptionSyncState, subscriptionGraceUntil string
 	var modelsRaw interface{}
@@ -144,6 +150,7 @@ func scanAccountListProjection(scanner accountProjectionScanner) (*AccountRow, e
 		&avatarURL, &verifiedEmail, &projectID,
 		&antigravitySyncError, &antigravitySyncWarning, &antigravityPermissions, &antigravityQuota,
 		&traeCNHost, &traeCNUserID, &traeCNUpstreamModelsRaw, &traeCNModelAllowlistRaw, &traeCNModelAllowlistSet, &traeCNModelsSyncedAt,
+		&traeCNUpstream,
 		&claudeUsageProbeAt, &claudeUsageProbeError, &claudeAuthKind,
 		&subscriptionExpiresAt, &subscriptionSyncState, &subscriptionGraceUntil,
 	); err != nil {
@@ -233,6 +240,9 @@ func scanAccountListProjection(scanner accountProjectionScanner) (*AccountRow, e
 	}
 	if trimmed := strings.TrimSpace(traeCNModelsSyncedAt); trimmed != "" {
 		row.Credentials["traecn_models_synced_at"] = trimmed
+	}
+	if traeCNUpstream {
+		row.Credentials["traecn_upstream"] = true
 	}
 	if hasAPIKey {
 		row.Credentials["api_key"] = "configured"

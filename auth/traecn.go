@@ -31,6 +31,11 @@ import (
 // ExchangeToken endpoint.
 const UpstreamTraeCN = "traecn"
 
+// TraeCNUpstreamCredentialKey 标记「从 TRAECN 页面添加的 OpenAI Responses 上游」。
+// 这类账号的 upstream_type 仍是 openai_responses，标记让它与原生 Trae 账号
+// 一起参与 TRAECN 渠道调度，而不是被归入 Codex 渠道。
+const TraeCNUpstreamCredentialKey = "traecn_upstream"
+
 // Trae CN model credentials are kept separate from the generic `models`
 // field. `traecn_upstream_models` is the last catalog returned by the
 // provider; `traecn_model_allowlist` is an optional account-level narrowing
@@ -120,6 +125,18 @@ func (a *Account) IsTraeCNAPI() bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.isTraeCNAPILocked()
+}
+
+// IsTraeCNUpstream reports whether an OpenAI Responses account was added to
+// the TRAECN channel. Such accounts keep upstream_type=openai_responses and
+// must still be routed by TRAECN-only keys.
+func (a *Account) IsTraeCNUpstream() bool {
+	if a == nil {
+		return false
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.TraeCNUpstream && a.isOpenAIResponsesAPILocked()
 }
 
 // TraeCNCredentials returns the configured host and current access token.

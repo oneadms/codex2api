@@ -1109,6 +1109,7 @@ export interface AddOpenAIResponsesAccountRequest {
   balance_query_url?: string
   models: string[]
   group_ids?: number[]
+  traecn_channel?: boolean
   model_mapping?: string
   codex_client_metadata_mode?: CodexClientMetadataMode
   codex_passthrough_mode?: CodexPassthroughMode

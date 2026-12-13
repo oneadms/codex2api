@@ -707,6 +707,7 @@ func (h *Handler) buildAccountListSnapshotItem(row *database.AccountRow, request
 	isAntigravity := strings.EqualFold(upstreamType, auth.UpstreamAntigravity)
 	isTraeCN := strings.EqualFold(upstreamType, auth.UpstreamTraeCN)
 	isOpenAIResponses := strings.EqualFold(upstreamType, auth.UpstreamOpenAIResponses)
+	isTraeCNUpstream := isOpenAIResponses && row.GetCredentialBool(auth.TraeCNUpstreamCredentialKey)
 	isClaude := strings.EqualFold(upstreamType, auth.UpstreamClaude)
 	email := row.GetCredential("email")
 	if isOpenAIResponses && email == "" {
@@ -740,7 +741,7 @@ func (h *Handler) buildAccountListSnapshotItem(row *database.AccountRow, request
 		Enabled: row.Enabled, Locked: row.Locked, PlanType: planType, GrokAuthKind: grokAuthKind,
 		Email: email, EmailDomain: accountEmailDomain(email), Tags: append([]string(nil), row.Tags...),
 		SchedulerPriority: valueOrZero(accountSchedulerPriority(row)), OpenAIResponses: isOpenAIResponses,
-		Antigravity: isAntigravity, TraeCN: isTraeCN, Claude: isClaude,
+		Antigravity: isAntigravity, TraeCN: isTraeCN || isTraeCNUpstream, Claude: isClaude,
 		ClaudeAuthKind:      claudeAuthKindForRow(row, isClaude),
 		ClaudeUsageProbeAt:  row.GetCredential(auth.ClaudeUsageProbeAtCredentialKey),
 		ClaudeUsageProbeErr: row.GetCredential(auth.ClaudeUsageProbeErrorCredentialKey),

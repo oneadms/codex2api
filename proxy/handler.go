@@ -446,7 +446,7 @@ func (h *Handler) applyUpstreamChannelFilter(c *gin.Context, effectiveModel stri
 		return combine(claudeChannelAccountFilter(effectiveModel))
 	case database.UpstreamChannelCodex:
 		return func(account *auth.Account) bool {
-			if account == nil || account.IsGrokAPI() || account.IsAntigravityAPI() || account.IsTraeCNAPI() || account.IsClaudeOAuth() || account.IsClaudeAPIKey() {
+			if account == nil || account.IsGrokAPI() || account.IsAntigravityAPI() || account.IsTraeCNAPI() || account.IsTraeCNUpstream() || account.IsClaudeOAuth() || account.IsClaudeAPIKey() {
 				return false
 			}
 			return filter == nil || filter(account)
@@ -520,7 +520,9 @@ func traeCNChannelAccountFilter(model string) auth.AccountFilter {
 		if account == nil {
 			return false
 		}
-		if account.IsOpenAIResponsesAPI() {
+		// TRAECN 页面添加的 Responses 上游与原生 Trae 账号同渠道；Codex 页面的
+		// Responses 账号仍然只服务 Codex 渠道，避免两条链路互相串号。
+		if account.IsTraeCNUpstream() {
 			routedModel := model
 			if mapped, ok := resolveAccountModelMappingForCandidates(account, model); ok && mapped != "" {
 				routedModel = mapped
@@ -9498,7 +9500,7 @@ func (h *Handler) traeCNChannelModels() []string {
 		switch {
 		case account.IsTraeCNAPI():
 			declared = auth.TraeCNPublicModels(account.TraeCNEffectiveModels())
-		case account.IsOpenAIResponsesAPI():
+		case account.IsTraeCNUpstream():
 			models := account.OpenAIResponsesModels()
 			declared = models
 			declared = append(declared, exactModelAliases(account.OpenAIResponsesModelMapping(), func(target string) bool {

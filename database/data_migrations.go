@@ -30,6 +30,10 @@ const (
 	// 识别的记录；不把混合分组或历史不明请求强行改写成 Claude。
 	dataMigrationClaudeProviderV1 = "20260829_claude_provider_backfill_v1"
 	dataMigrationDaybreakUsageV1  = "20260926_daybreak_usage_program_v1"
+	// TRAECN 页面添加的 OpenAI Responses 上游此前与 Codex 中转混在一起，
+	// TRAECN Key 按 upstream_type 选不到它们。迁移按 TRAECN 分组成员关系补写
+	// traecn_upstream 标记，让这些存量账号回到 TRAECN 渠道。
+	dataMigrationTraeCNResponsesUpstreamV1 = "20261214_traecn_responses_upstream_v1"
 	dataMigrationTimeout          = 5 * time.Minute
 )
 
@@ -67,7 +71,43 @@ func (db *DB) runDataMigrations(ctx context.Context) error {
 	if err := db.runDataMigrationOnce(ctx, dataMigrationDaybreakUsageV1, db.backfillDaybreakUsageProgram); err != nil {
 		return err
 	}
-	return db.runDataMigrationOnce(ctx, "20261128_traecn_model_usage_v1", db.migrateTraeCNUsage)
+	if err := db.runDataMigrationOnce(ctx, "20261128_traecn_model_usage_v1", db.migrateTraeCNUsage); err != nil {
+		return err
+	}
+	return db.runDataMigrationOnce(ctx, dataMigrationTraeCNResponsesUpstreamV1, db.markTraeCNResponsesUpstreams)
+}
+
+// markTraeCNResponsesUpstreams 给已加入 TRAECN 分组的 Responses 账号补写
+// traecn_upstream 标记。只认「账号属于 TRAECN 渠道分组」这一条明确证据，
+// 不按模型、备注等弱信号猜测。
+func (db *DB) markTraeCNResponsesUpstreams(ctx context.Context, tx *sql.Tx) error {
+	// SQLite 的 UPDATE 不接受表别名，统一用不带别名的列引用。
+	upstreamTypeExpr := `LOWER(COALESCE(credentials->>'upstream_type', ''))`
+	flaggedExpr := `LOWER(COALESCE(credentials->>'traecn_upstream', 'false'))`
+	setExpr := `jsonb_set(credentials, '{traecn_upstream}', 'true'::jsonb, true)`
+	if db.isSQLite() {
+		upstreamTypeExpr = `LOWER(COALESCE(json_extract(credentials, '$.upstream_type'), ''))`
+		flaggedExpr = `LOWER(COALESCE(json_extract(credentials, '$.traecn_upstream'), 'false'))`
+		setExpr = `json_set(credentials, '$.traecn_upstream', json('true'))`
+	}
+	res, err := tx.ExecContext(ctx, `
+		UPDATE accounts SET credentials = `+setExpr+`, updated_at = CURRENT_TIMESTAMP
+		WHERE status <> 'deleted' AND COALESCE(error_message, '') <> 'deleted'
+		  AND `+upstreamTypeExpr+` = 'openai_responses'
+		  AND `+flaggedExpr+` NOT IN ('true', '1')
+		  AND id IN (
+			SELECT m.account_id
+			FROM account_group_members m
+			JOIN account_groups g ON g.id = m.group_id
+			WHERE LOWER(COALESCE(g.channel, 'codex')) = 'traecn'
+		  )`)
+	if err != nil {
+		return fmt.Errorf("标记 TRAECN Responses 上游: %w", err)
+	}
+	if affected, err := res.RowsAffected(); err == nil && affected > 0 {
+		log.Printf("[data_migration] %s: %d 个 Responses 账号归入 TRAECN 渠道", dataMigrationTraeCNResponsesUpstreamV1, affected)
+	}
+	return nil
 }
 
 // classifyAccountGroupChannels 把成员清一色是 Grok 账号的存量分组归到 grok 渠道。

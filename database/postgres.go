@@ -1949,19 +1949,22 @@ func (l APIKeyLimits) ResolveUpstreamChannel() string {
 
 // accountChannelFilterSQL returns the shared account-provider predicate used by
 // both full account reads and the sanitized admin-list projection.
-func accountChannelFilterSQL(channel, upstreamTypeExpr string) string {
+func accountChannelFilterSQL(channel, upstreamTypeExpr, traecnUpstreamExpr string) string {
 	switch strings.ToLower(strings.TrimSpace(channel)) {
 	case UpstreamChannelGrok:
 		return ` AND ` + upstreamTypeExpr + ` = 'grok'`
 	case UpstreamChannelAntigravity:
 		return ` AND ` + upstreamTypeExpr + ` = 'antigravity'`
 	case UpstreamChannelTraeCN:
-		return ` AND ` + upstreamTypeExpr + ` = 'traecn'`
+		// TRAECN 页面添加的 Responses 上游带 traecn_upstream 标记，与原生 Trae 账号同渠道。
+		return ` AND (` + upstreamTypeExpr + ` = 'traecn' OR (` + upstreamTypeExpr + ` = 'openai_responses' AND ` + traecnUpstreamExpr + ` IN ('true', '1')))`
 	case UpstreamChannelClaude:
 		return ` AND ` + upstreamTypeExpr + ` = 'claude'`
 	case UpstreamChannelCodex:
-		// Blank legacy rows and OpenAI Responses relays remain in the Codex view.
-		return ` AND ` + upstreamTypeExpr + ` NOT IN ('grok', 'antigravity', 'traecn', 'claude')`
+		// Blank legacy rows and OpenAI Responses relays remain in the Codex view,
+		// except relays explicitly added to the TRAECN channel.
+		return ` AND ` + upstreamTypeExpr + ` NOT IN ('grok', 'antigravity', 'traecn', 'claude')` +
+			` AND NOT (` + upstreamTypeExpr + ` = 'openai_responses' AND ` + traecnUpstreamExpr + ` IN ('true', '1'))`
 	default:
 		return ""
 	}
@@ -7245,10 +7248,12 @@ func (db *DB) ListActive(ctx context.Context) ([]*AccountRow, error) {
 func (db *DB) ListActiveByChannel(ctx context.Context, channel string) ([]*AccountRow, error) {
 	where := `status <> 'deleted' AND COALESCE(error_message, '') <> 'deleted'`
 	upstreamTypeExpr := `LOWER(COALESCE(credentials->>'upstream_type', ''))`
+	traecnUpstreamExpr := `LOWER(COALESCE(credentials->>'traecn_upstream', 'false'))`
 	if db.isSQLite() {
 		upstreamTypeExpr = `LOWER(COALESCE(json_extract(credentials, '$.upstream_type'), ''))`
+		traecnUpstreamExpr = `LOWER(COALESCE(json_extract(credentials, '$.traecn_upstream'), 'false'))`
 	}
-	where += accountChannelFilterSQL(channel, upstreamTypeExpr)
+	where += accountChannelFilterSQL(channel, upstreamTypeExpr, traecnUpstreamExpr)
 
 	query := `
 		SELECT id, name, platform, type, credentials, proxy_url, status, cooldown_reason, cooldown_until, error_message, COALESCE(enabled, true), COALESCE(locked, false), COALESCE(credit_enabled, false), COALESCE(credit_skip_usage_window, false), COALESCE(skip_warm_tier, false), score_bias_override, base_concurrency_override, COALESCE(tags, '[]'), COALESCE(note, ''), created_at, updated_at, COALESCE(credential_generation, 1), COALESCE(credential_family_id, '')

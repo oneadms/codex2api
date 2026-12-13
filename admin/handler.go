@@ -4401,6 +4401,8 @@ type addOpenAIResponsesAccountReq struct {
 	ResponsesUpstreamTransport *string           `json:"responses_upstream_transport"`
 	ProxyURL                   string            `json:"proxy_url"`
 	CustomHeaders              map[string]string `json:"custom_headers"`
+	// TraeCNChannel 表示从 TRAECN 页面添加，账号归入 TRAECN 渠道调度。
+	TraeCNChannel bool `json:"traecn_channel"`
 }
 
 type fetchOpenAIResponsesModelsReq struct {
@@ -4536,6 +4538,9 @@ func (h *Handler) AddOpenAIResponsesAccount(c *gin.Context) {
 		"plan_type":                              "api",
 		"email":                                  baseURL,
 	}
+	if req.TraeCNChannel {
+		credentials[auth.TraeCNUpstreamCredentialKey] = true
+	}
 	if len(customHeaders) > 0 {
 		credentials["custom_headers"] = cloneCustomHeaders(customHeaders)
 	}
@@ -4561,6 +4566,7 @@ func (h *Handler) AddOpenAIResponsesAccount(c *gin.Context) {
 		CustomHeaders:              customHeaders,
 		Email:                      baseURL,
 		PlanType:                   "api",
+		TraeCNUpstream:             req.TraeCNChannel,
 	})
 	groupWarning := ""
 	if err := h.bindImportedAccountGroups(ctx, []int64{id}, groupIDs); err != nil {
@@ -4767,6 +4773,11 @@ func (h *Handler) UpdateOpenAIResponsesAccount(c *gin.Context) {
 		"plan_type":                              "api",
 		"email":                                  baseURL,
 		"custom_headers":                         cloneCustomHeaders(customHeaders),
+	}
+	// TRAECN 归属标记不在该表单里编辑，更新配置时必须原样保留，否则账号会被
+	// 静默移出 TRAECN 渠道。
+	if row.GetCredentialBool(auth.TraeCNUpstreamCredentialKey) {
+		credentials[auth.TraeCNUpstreamCredentialKey] = true
 	}
 	if req.APIKey != "" {
 		credentials["api_key"] = req.APIKey

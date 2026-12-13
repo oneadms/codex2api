@@ -703,23 +703,29 @@ function AccountActions({
 }) {
   const { t } = useTranslation();
   const isBusy = Boolean(busy);
+  // Responses 上游没有 Trae 的令牌、签到与模型目录，隐藏这些操作避免打出必然失败的请求。
+  const isResponsesUpstream = account.openai_responses_api === true;
   return (
     <div className="flex items-center justify-end gap-1">
       <Button variant="ghost" size="icon-xs" title={t("accounts.testConnection")} aria-label={t("accounts.testConnection")} disabled={isBusy} onClick={onTest}>
         <Zap className={cn("size-3.5", busy === "test" && "animate-pulse")} />
       </Button>
-      <Button variant="ghost" size="icon-xs" title={t("traecn.refreshAccount")} disabled={isBusy} onClick={onRefresh}>
-        <RefreshCw className={cn("size-3.5", busy === "refresh" && "animate-spin")} />
-      </Button>
-      <Button variant="ghost" size="icon-xs" title={t("traecn.checkin")} aria-label={t("traecn.checkin")} disabled={isBusy} onClick={onCheckin}>
-        <CalendarCheck className={cn("size-3.5", busy === "checkin" && "animate-pulse")} />
-      </Button>
-      <Button variant="ghost" size="icon-xs" title={t("traecn.syncModels")} aria-label={t("traecn.syncModels")} disabled={isBusy} onClick={onSyncModels}>
-        <ListRestart className={cn("size-3.5", busy === "syncModels" && "animate-spin")} />
-      </Button>
-      <Button variant="ghost" size="icon-xs" title={t("traecn.editAccount")} disabled={isBusy} onClick={onEdit}>
-        <Edit3 className="size-3.5" />
-      </Button>
+      {isResponsesUpstream ? null : (
+        <>
+          <Button variant="ghost" size="icon-xs" title={t("traecn.refreshAccount")} disabled={isBusy} onClick={onRefresh}>
+            <RefreshCw className={cn("size-3.5", busy === "refresh" && "animate-spin")} />
+          </Button>
+          <Button variant="ghost" size="icon-xs" title={t("traecn.checkin")} aria-label={t("traecn.checkin")} disabled={isBusy} onClick={onCheckin}>
+            <CalendarCheck className={cn("size-3.5", busy === "checkin" && "animate-pulse")} />
+          </Button>
+          <Button variant="ghost" size="icon-xs" title={t("traecn.syncModels")} aria-label={t("traecn.syncModels")} disabled={isBusy} onClick={onSyncModels}>
+            <ListRestart className={cn("size-3.5", busy === "syncModels" && "animate-spin")} />
+          </Button>
+          <Button variant="ghost" size="icon-xs" title={t("traecn.editAccount")} disabled={isBusy} onClick={onEdit}>
+            <Edit3 className="size-3.5" />
+          </Button>
+        </>
+      )}
       <Button variant="ghost" size="icon-xs" title={account.enabled === false ? t("traecn.enableAccount") : t("traecn.disableAccount")} disabled={isBusy} onClick={onToggle}>
         {account.enabled === false ? <Power className="size-3.5" /> : <PowerOff className="size-3.5" />}
       </Button>
@@ -743,7 +749,8 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
   } = useOperationProgress(true);
   const requestAbortRef = useRef<AbortController | null>(null);
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
-  const creditAccountIDs = useMemo(() => accounts.map(account => account.id), [accounts]);
+  // 积分与模型用量接口只服务原生 Trae 账号，Responses 上游不参与查询。
+  const creditAccountIDs = useMemo(() => accounts.filter(account => !account.openai_responses_api).map(account => account.id), [accounts]);
   const { states: creditStates, refresh: refreshCredits } = useTraeCNCredits(creditAccountIDs);
   const [groups, setGroups] = useState<AccountGroup[]>([]);
   const traeGroups = useMemo(() => groups.filter((group) => group.channel === "traecn"), [groups]);
@@ -920,6 +927,7 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
       models: [],
       proxy_url: "",
       group_ids: traeGroups[0] ? [traeGroups[0].id] : [],
+      traecn_channel: true,
     });
     setResponsesModelDraft("");
     setShowResponsesAdd(true);

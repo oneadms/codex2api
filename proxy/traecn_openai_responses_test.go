@@ -21,6 +21,8 @@ func TestTraeCNChannelUsesOpenAIResponsesAccountAndInjectsInstructions(t *testin
 
 	store := newOpenAIResponsesRelayStore(upstream.URL)
 	defer store.Stop()
+	// 该上游由 TRAECN 页面添加，必须只归 TRAECN 渠道。
+	store.FindByID(1).TraeCNUpstream = true
 	handler := NewHandler(store, nil, nil, nil)
 	request := []byte(`{"model":"gpt-4.1-direct","instructions":"client prompt","input":"Say hi","stream":true}`)
 	recorder := invokeResponsesHandlerWithContext(t, func(c *gin.Context) {
@@ -38,6 +40,31 @@ func TestTraeCNChannelUsesOpenAIResponsesAccountAndInjectsInstructions(t *testin
 	}
 	if got := gjson.GetBytes(seenBody, "instructions").String(); got != "TRAECN injected prompt" {
 		t.Fatalf("upstream instructions=%q", got)
+	}
+}
+
+func TestTraeCNChannelRejectsCodexOpenAIResponsesAccount(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var seenPath string
+	upstream := newOpenAIResponsesSSEUpstream(&seenPath, new(string), new([]byte))
+	defer upstream.Close()
+
+	store := newOpenAIResponsesRelayStore(upstream.URL)
+	defer store.Stop()
+	handler := NewHandler(store, nil, nil, nil)
+	request := []byte(`{"model":"gpt-4.1-direct","input":"Say hi","stream":true}`)
+	recorder := invokeResponsesHandlerWithContext(t, func(c *gin.Context) {
+		c.Set(contextAPIKeyRow, &database.APIKeyRow{
+			ID:     92031,
+			Limits: database.APIKeyLimits{UpstreamChannel: database.UpstreamChannelTraeCN},
+		})
+	}, handler.Responses, request)
+
+	if recorder.Code == http.StatusOK {
+		t.Fatalf("Codex 渠道的 Responses 账号不应被 TRAECN Key 调度到, body=%s", recorder.Body.String())
+	}
+	if seenPath != "" {
+		t.Fatalf("upstream 不应被调用, path=%q", seenPath)
 	}
 }
 

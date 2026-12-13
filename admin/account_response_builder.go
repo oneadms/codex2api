@@ -63,6 +63,7 @@ func (h *Handler) buildAccountResponse(
 	isGrokAccount := strings.EqualFold(upstreamType, auth.UpstreamGrok)
 	isAntigravityAccount := strings.EqualFold(upstreamType, auth.UpstreamAntigravity)
 	isTraeCNAccount := strings.EqualFold(upstreamType, auth.UpstreamTraeCN)
+	isTraeCNUpstreamAccount := isOpenAIResponsesAccount && row.GetCredentialBool(auth.TraeCNUpstreamCredentialKey)
 	// 积分状态只对 TRAECN 有意义：额度用尽时要让状态列直接显示出来，而不是等
 	// 下一次请求撞 4008 再短暂标成限流。
 	traeCNCreditsState := ""
@@ -266,7 +267,7 @@ func (h *Handler) buildAccountResponse(
 		OpenAIResponsesAPI:     isOpenAIResponsesAccount,
 		GrokAPI:                isGrokAccount,
 		AntigravityAPI:         isAntigravityAccount,
-		TraeCNAPI:              isTraeCNAccount,
+		TraeCNAPI:              isTraeCNAccount || isTraeCNUpstreamAccount,
 		ClaudeAPI:              isClaudeAccount,
 		ClaudeAuthKind:         claudeAuthKindForRow(row, isClaudeAccount),
 		ClaudeBaseURL:          row.GetCredential(auth.ClaudeBaseURLCredentialKey),
