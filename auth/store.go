@@ -9746,7 +9746,7 @@ func (s *Store) APIKeyAllowsAccount(apiKeyID int64, acc *Account) bool {
 			return false
 		}
 	case database.UpstreamChannelCodex:
-		if acc.IsGrokAPI() || acc.IsAntigravityAPI() || acc.IsTraeCNAPI() || acc.IsClaudeOAuth() {
+		if acc.IsGrokAPI() || acc.IsAntigravityAPI() || acc.IsTraeCNAPI() || acc.IsTraeCNUpstream() || acc.IsClaudeOAuth() {
 			return false
 		}
 	case database.UpstreamChannelAntigravity:
@@ -9754,7 +9754,7 @@ func (s *Store) APIKeyAllowsAccount(apiKeyID int64, acc *Account) bool {
 			return false
 		}
 	case database.UpstreamChannelTraeCN:
-		if !acc.IsTraeCNAPI() {
+		if !acc.IsTraeCNAPI() && !acc.IsTraeCNUpstream() {
 			return false
 		}
 	case database.UpstreamChannelClaude:

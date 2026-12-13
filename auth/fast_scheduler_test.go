@@ -1484,3 +1484,33 @@ func TestStoreAPIKeyUpstreamChannelIsolatesTraeCN(t *testing.T) {
 		t.Fatal("Trae CN key should allow a Trae CN account")
 	}
 }
+
+func TestStoreAPIKeyUpstreamChannelAllowsTraeCNResponsesUpstream(t *testing.T) {
+	codexRelay := newFastSchedulerTestAccount(1, HealthTierHealthy, 100, 1)
+	codexRelay.UpstreamType = UpstreamOpenAIResponses
+	codexRelay.BaseURL = "https://codex-relay.example"
+	codexRelay.APIKey = "sk-codex"
+	traeRelay := newFastSchedulerTestAccount(2, HealthTierHealthy, 100, 1)
+	traeRelay.UpstreamType = UpstreamOpenAIResponses
+	traeRelay.BaseURL = "https://traecn-relay.example"
+	traeRelay.APIKey = "sk-traecn"
+	traeRelay.TraeCNUpstream = true
+	store := (&Store{accounts: []*Account{codexRelay, traeRelay}}).withMaxConcurrency(1)
+	store.rebuildAccountIndex()
+
+	store.SetAPIKeyUpstreamChannel(10, database.UpstreamChannelTraeCN)
+	if !store.APIKeyAllowsAccount(10, traeRelay) {
+		t.Fatal("Trae CN key should allow a Responses upstream added in the TRAECN page")
+	}
+	if store.APIKeyAllowsAccount(10, codexRelay) {
+		t.Fatal("Trae CN key must not allow a Responses upstream from the Codex page")
+	}
+
+	store.SetAPIKeyUpstreamChannel(11, database.UpstreamChannelCodex)
+	if !store.APIKeyAllowsAccount(11, codexRelay) {
+		t.Fatal("Codex key should allow a Responses upstream from the Codex page")
+	}
+	if store.APIKeyAllowsAccount(11, traeRelay) {
+		t.Fatal("Codex key must not allow a Responses upstream added in the TRAECN page")
+	}
+}

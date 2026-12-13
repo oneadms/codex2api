@@ -68,6 +68,43 @@ func TestTraeCNChannelRejectsCodexOpenAIResponsesAccount(t *testing.T) {
 	}
 }
 
+// 调度器硬门(APIKeyAllowsAccount)与 proxy 渠道过滤必须放行同一批账号，
+// 否则 TRAECN 页面添加的 Responses 上游会在最后一层被静默拒掉。
+func TestTraeCNChannelSchedulerGateAllowsTraeCNUpstream(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var seenPath string
+	upstream := newOpenAIResponsesSSEUpstream(&seenPath, new(string), new([]byte))
+	defer upstream.Close()
+
+	store := newOpenAIResponsesRelayStore(upstream.URL)
+	defer store.Stop()
+	account := store.FindByID(1)
+	account.TraeCNUpstream = true
+	store.SetAPIKeyUpstreamChannel(92032, database.UpstreamChannelTraeCN)
+	if !store.APIKeyAllowsAccount(92032, account) {
+		t.Fatal("TRAECN key must allow a Responses upstream added in the TRAECN page")
+	}
+	store.SetAPIKeyUpstreamChannel(92033, database.UpstreamChannelCodex)
+	if store.APIKeyAllowsAccount(92033, account) {
+		t.Fatal("Codex key must not allow a Responses upstream added in the TRAECN page")
+	}
+
+	handler := NewHandler(store, nil, nil, nil)
+	request := []byte(`{"model":"gpt-4.1-direct","input":"Say hi","stream":true}`)
+	recorder := invokeResponsesHandlerWithContext(t, func(c *gin.Context) {
+		c.Set(contextAPIKeyRow, &database.APIKeyRow{
+			ID:     92032,
+			Limits: database.APIKeyLimits{UpstreamChannel: database.UpstreamChannelTraeCN},
+		})
+	}, handler.Responses, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if seenPath != "/v1/responses" {
+		t.Fatalf("upstream path=%q, want /v1/responses", seenPath)
+	}
+}
+
 func TestTraeCNPayloadRulesLiftChatSystemPromptForOpenAIResponsesAccount(t *testing.T) {
 	withPayloadRules(t, `{"append":[{"params":{"instructions":"injected guard"}}]}`)
 	account := &auth.Account{
