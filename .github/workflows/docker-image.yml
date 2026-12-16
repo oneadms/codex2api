@@ -2,6 +2,8 @@ name: Build Docker Image
 
 on:
   push:
+    branches:
+      - custom/main
     tags:
       - 'v*'
   workflow_dispatch:
@@ -17,7 +19,7 @@ permissions:
 
 concurrency:
   group: docker-image-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   REGISTRY: ghcr.io
@@ -147,3 +149,67 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
           provenance: false
+
+  # 直连服务器 k3s：依赖仓库 Secrets K3S_HOST / K3S_USER / K3S_SSH_PRIVATE_KEY / K3S_KNOWN_HOSTS。
+  deploy-k3s:
+    name: Deploy production k3s
+    needs: [docker]
+    if: ${{ github.ref == 'refs/heads/custom/main' || startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      K3S_HOST: ${{ secrets.K3S_HOST }}
+      K3S_USER: ${{ secrets.K3S_USER }}
+      K3S_SSH_PRIVATE_KEY: ${{ secrets.K3S_SSH_PRIVATE_KEY }}
+      K3S_KNOWN_HOSTS: ${{ secrets.K3S_KNOWN_HOSTS }}
+    steps:
+      - name: Validate deployment inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "GITHUB_SHA must be a 40-character lowercase commit SHA: $GITHUB_SHA" >&2
+            exit 1
+          fi
+          : "${K3S_HOST:?Missing repository secret K3S_HOST}"
+          : "${K3S_USER:?Missing repository secret K3S_USER}"
+          : "${K3S_SSH_PRIVATE_KEY:?Missing repository secret K3S_SSH_PRIVATE_KEY}"
+          : "${K3S_KNOWN_HOSTS:?Missing repository secret K3S_KNOWN_HOSTS}"
+          echo "target image: ghcr.io/${IMAGE_NAME}:sha-${GITHUB_SHA}"
+
+      - name: Wait for published image
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${IMAGE_NAME}:sha-${GITHUB_SHA}"
+          for attempt in $(seq 1 30); do
+            if docker manifest inspect "$image" >/dev/null 2>&1; then
+              echo "image available: $image"
+              exit 0
+            fi
+            echo "waiting for image ($attempt/30): $image"
+            sleep 10
+          done
+          echo "image not available in GHCR: $image" >&2
+          exit 1
+
+      - name: Install SSH credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$K3S_SSH_PRIVATE_KEY" > "$HOME/.ssh/k3s_deploy"
+          chmod 600 "$HOME/.ssh/k3s_deploy"
+          printf '%s\n' "$K3S_KNOWN_HOSTS" > "$HOME/.ssh/k3s_known_hosts"
+          chmod 644 "$HOME/.ssh/k3s_known_hosts"
+
+      - name: Deploy to production k3s
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh -i "$HOME/.ssh/k3s_deploy" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$HOME/.ssh/k3s_known_hosts" \
+            "$K3S_USER@$K3S_HOST" "deploy $GITHUB_SHA"
