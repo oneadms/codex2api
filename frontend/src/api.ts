@@ -789,7 +789,7 @@ export const api = {
       timeoutMs: 60_000,
     }),
   /** 把已完成的授权会话落成账号。 */
-  claimTraeCNOAuthAccount: (data: { login_id: string; name?: string; host?: string; proxy_url?: string; group_ids?: number[]; enabled?: boolean }) =>
+  claimTraeCNOAuthAccount: (data: { login_id: string; name?: string; host?: string; proxy_url?: string; group_ids?: number[]; enabled?: boolean; scheduler_priority?: number | null }) =>
     request<TraeCNOAuthClaimResponse>('/accounts/traecn/oauth/claim', {
       method: 'POST',
       body: JSON.stringify(data),

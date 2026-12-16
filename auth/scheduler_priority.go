@@ -5,8 +5,8 @@ package auth
 // 典型用法：官方账号设正值、API-Key 中转渠道保持默认或设负值，实现
 // 「官方账号用尽才落中转」的兜底编排。
 const (
-	minSchedulerPriority int64 = -100
-	maxSchedulerPriority int64 = 100
+	minSchedulerPriority int64 = -99999
+	maxSchedulerPriority int64 = 99999
 )
 
 func normalizeSchedulerPriority(priority int64) int64 {

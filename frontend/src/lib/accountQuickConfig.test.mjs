@@ -145,6 +145,29 @@ test("invalid custom header JSON is rejected instead of being saved as empty", (
   if (!result.ok) assert.equal(result.error, "invalid_headers");
 });
 
+test("scheduler priority accepts the expanded integer range", () => {
+  const high = buildQuickConfigSavePayload(
+    { ...formStateFromAccount(detailedRow), schedulerPriorityInput: "99999" },
+    true,
+  );
+  assert.equal(high.ok, true);
+  if (high.ok) assert.equal(high.payload.scheduler_priority, 99999);
+
+  const low = buildQuickConfigSavePayload(
+    { ...formStateFromAccount(detailedRow), schedulerPriorityInput: "-9999" },
+    true,
+  );
+  assert.equal(low.ok, true);
+  if (low.ok) assert.equal(low.payload.scheduler_priority, -9999);
+
+  const tooHigh = buildQuickConfigSavePayload(
+    { ...formStateFromAccount(detailedRow), schedulerPriorityInput: "100000" },
+    true,
+  );
+  assert.equal(tooHigh.ok, false);
+  if (!tooHigh.ok) assert.equal(tooHigh.error, "invalid_priority");
+});
+
 for (const mode of ['single_machine_multi_window']) {
   test(`quick configuration preserves ${mode} on reopening`, () => {
     assert.equal(normalizeCodexFingerprintMode(mode), mode);

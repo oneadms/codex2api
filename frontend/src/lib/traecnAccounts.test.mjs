@@ -44,6 +44,14 @@ test("Trae CN add dialog offers OAuth, RT and JSON import paths", () => {
   assert.match(source, /traecn\.addMethodJSON/);
 });
 
+test("Trae CN OpenAI Responses account supports full editing", () => {
+  assert.match(source, /api\.getAccount\(account\.id\)/);
+  assert.match(source, /api\.updateOpenAIResponsesAccount\(editing\.id/);
+  assert.match(source, /responsesEditForm\.models/);
+  assert.match(source, /responsesEditForm\.group_ids/);
+  assert.match(source, /responsesEditPriorityInput/);
+});
+
 test("Trae CN OAuth panel drives start -> poll -> claim", () => {
   assert.match(source, /api\.startTraeCNOAuth/);
   assert.match(source, /api\.getTraeCNOAuthStatus/);

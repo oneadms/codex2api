@@ -189,7 +189,7 @@ export function buildQuickConfigSavePayload(
   let parsedSchedulerPriority: number | null = null;
   if (form.schedulerPriorityInput.trim()) {
     const value = parseInt(form.schedulerPriorityInput.trim(), 10);
-    if (Number.isNaN(value) || value < -100 || value > 100) {
+    if (Number.isNaN(value) || value < -99999 || value > 99999) {
       return { ok: false, error: "invalid_priority" };
     }
     parsedSchedulerPriority = value;

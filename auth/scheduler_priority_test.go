@@ -10,8 +10,10 @@ func TestNormalizeSchedulerPriority(t *testing.T) {
 		{0, 0},
 		{50, 50},
 		{-50, -50},
-		{200, 100},
-		{-200, -100},
+		{99999, 99999},
+		{-9999, -9999},
+		{100000, 99999},
+		{-100000, -99999},
 	}
 	for _, tt := range tests {
 		if got := normalizeSchedulerPriority(tt.in); got != tt.want {
@@ -24,8 +26,9 @@ func TestNormalizeSchedulerPriority(t *testing.T) {
 func TestNextExcludingPrefersHigherSchedulerPriority(t *testing.T) {
 	// relay：plus 套餐默认 +50 分数偏置，若无优先级本应胜出
 	relay := &Account{DBID: 1, AccessToken: "tok-relay", PlanType: "plus"}
+	relay.SetSchedulerPriority(-9999)
 	official := &Account{DBID: 2, AccessToken: "tok-official", PlanType: "free"}
-	official.SetSchedulerPriority(10)
+	official.SetSchedulerPriority(99999)
 
 	store := (&Store{
 		accounts: []*Account{relay, official},

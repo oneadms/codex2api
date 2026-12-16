@@ -21,15 +21,26 @@ import (
 
 const traeCNImportMaxAccounts = 500
 
+func validateSchedulerPriority(priority *int64) error {
+	if priority == nil {
+		return nil
+	}
+	if *priority < -99999 || *priority > 99999 {
+		return fmt.Errorf("scheduler_priority 超出范围，必须在 -99999..99999 之间")
+	}
+	return nil
+}
+
 type traeCNAccountsRequest struct {
-	Name          string          `json:"name"`
-	RefreshTokens json.RawMessage `json:"refresh_tokens"`
-	RefreshToken  string          `json:"refresh_token"`
-	ProxyURL      string          `json:"proxy_url"`
-	Host          string          `json:"host"`
-	Models        []string        `json:"models"`
-	GroupIDs      json.RawMessage `json:"group_ids"`
-	Enabled       *bool           `json:"enabled"`
+	Name              string          `json:"name"`
+	RefreshTokens     json.RawMessage `json:"refresh_tokens"`
+	RefreshToken      string          `json:"refresh_token"`
+	ProxyURL          string          `json:"proxy_url"`
+	Host              string          `json:"host"`
+	Models            []string        `json:"models"`
+	GroupIDs          json.RawMessage `json:"group_ids"`
+	Enabled           *bool           `json:"enabled"`
+	SchedulerPriority *int64          `json:"scheduler_priority"`
 }
 
 type updateTraeCNAccountRequest struct {
@@ -43,7 +54,8 @@ type updateTraeCNAccountRequest struct {
 	GroupIDs json.RawMessage `json:"group_ids"`
 	// CreditsPool 是账号级积分池设置：空 = 不改，code 只用 IDE 侧额度，
 	// work 强制走 Work 端点，auto 在 IDE 池见底、Work 池还有额度时自动切换。
-	CreditsPool string `json:"credits_pool"`
+	CreditsPool       string          `json:"credits_pool"`
+	SchedulerPriority json.RawMessage `json:"scheduler_priority"`
 }
 
 type traeCNImportItem struct {
@@ -140,6 +152,10 @@ func (h *Handler) AddTraeCNAccounts(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := validateSchedulerPriority(req.SchedulerPriority); err != nil {
+		writeError(c, http.StatusBadRequest, err.Error())
+		return
+	}
 	refreshTokens, err := parseTraeCNRefreshTokens(req.RefreshTokens, req.RefreshToken)
 	if err != nil {
 		writeError(c, http.StatusBadRequest, err.Error())
@@ -221,6 +237,9 @@ func (h *Handler) AddTraeCNAccounts(c *gin.Context) {
 			}
 			if len(models) > 0 {
 				credentials["models"] = models
+			}
+			if req.SchedulerPriority != nil {
+				credentials["scheduler_priority"] = *req.SchedulerPriority
 			}
 			// Record the setting even when the administrator leaves the list
 			// empty. This is distinct from an old row whose generic `models`
@@ -439,6 +458,11 @@ func (h *Handler) UpdateTraeCNAccount(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, err.Error())
 		return
 	}
+	schedulerPriority, err := parseOptionalIntegerField(req.SchedulerPriority, "scheduler_priority", -99999, 99999)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, err.Error())
+		return
+	}
 	var models []string
 	if req.Models != nil {
 		models = auth.NormalizeAccountModels(*req.Models)
@@ -510,6 +534,13 @@ func (h *Handler) UpdateTraeCNAccount(c *gin.Context) {
 	if creditsPool != "" {
 		credentials[auth.TraeCNCreditsPoolCredentialKey] = creditsPool
 	}
+	if schedulerPriority.Set {
+		priority := int64(0)
+		if schedulerPriority.Value.Valid {
+			priority = schedulerPriority.Value.Int64
+		}
+		credentials["scheduler_priority"] = priority
+	}
 	if err := h.db.UpdateCredentials(ctx, id, credentials); err != nil {
 		writeInternalError(c, err)
 		return
@@ -524,6 +555,9 @@ func (h *Handler) UpdateTraeCNAccount(c *gin.Context) {
 	}
 	if h.store != nil {
 		h.store.ApplyTraeCNConfig(id, host, models, proxyURL)
+		if schedulerPriority.Set {
+			h.store.ApplyAccountSchedulerPriority(id, nullableInt64Pointer(schedulerPriority.Value))
+		}
 	}
 	if err := h.bindImportedAccountGroups(ctx, []int64{id}, groupIDs); err != nil {
 		writeError(c, http.StatusInternalServerError, "分组绑定失败: "+err.Error())

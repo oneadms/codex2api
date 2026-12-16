@@ -2391,7 +2391,7 @@ func parseAccountSchedulerUpdate(req updateAccountSchedulerReq) (accountSchedule
 	if err != nil {
 		return accountSchedulerUpdate{}, err
 	}
-	schedulerPriority, err := parseOptionalIntegerField(req.SchedulerPriority, "scheduler_priority", -100, 100)
+	schedulerPriority, err := parseOptionalIntegerField(req.SchedulerPriority, "scheduler_priority", -99999, 99999)
 	if err != nil {
 		return accountSchedulerUpdate{}, err
 	}
@@ -3364,11 +3364,11 @@ func accountSchedulerPriority(row *database.AccountRow) *int64 {
 	if !ok || value == 0 {
 		return nil
 	}
-	if value > 100 {
-		value = 100
+	if value > 99999 {
+		value = 99999
 	}
-	if value < -100 {
-		value = -100
+	if value < -99999 {
+		value = -99999
 	}
 	return &value
 }
@@ -4401,6 +4401,7 @@ type addOpenAIResponsesAccountReq struct {
 	ResponsesUpstreamTransport *string           `json:"responses_upstream_transport"`
 	ProxyURL                   string            `json:"proxy_url"`
 	CustomHeaders              map[string]string `json:"custom_headers"`
+	SchedulerPriority          json.RawMessage   `json:"scheduler_priority"`
 	// TraeCNChannel 表示从 TRAECN 页面添加，账号归入 TRAECN 渠道调度。
 	TraeCNChannel bool `json:"traecn_channel"`
 }
@@ -4454,6 +4455,15 @@ func (h *Handler) AddOpenAIResponsesAccount(c *gin.Context) {
 	if err := security.ValidateProxyURL(req.ProxyURL); err != nil {
 		writeError(c, http.StatusBadRequest, "代理URL无效")
 		return
+	}
+	schedulerPriority, err := parseOptionalIntegerField(req.SchedulerPriority, "scheduler_priority", -99999, 99999)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	schedulerPriorityValue := int64(0)
+	if schedulerPriority.Value.Valid {
+		schedulerPriorityValue = schedulerPriority.Value.Int64
 	}
 	customHeaders, err := normalizeCustomHeaders(req.CustomHeaders)
 	if err != nil {
@@ -4541,6 +4551,9 @@ func (h *Handler) AddOpenAIResponsesAccount(c *gin.Context) {
 	if req.TraeCNChannel {
 		credentials[auth.TraeCNUpstreamCredentialKey] = true
 	}
+	if schedulerPriority.Set {
+		credentials["scheduler_priority"] = schedulerPriorityValue
+	}
 	if len(customHeaders) > 0 {
 		credentials["custom_headers"] = cloneCustomHeaders(customHeaders)
 	}
@@ -4567,6 +4580,7 @@ func (h *Handler) AddOpenAIResponsesAccount(c *gin.Context) {
 		Email:                      baseURL,
 		PlanType:                   "api",
 		TraeCNUpstream:             req.TraeCNChannel,
+		SchedulerPriority:          schedulerPriorityValue,
 	})
 	groupWarning := ""
 	if err := h.bindImportedAccountGroups(ctx, []int64{id}, groupIDs); err != nil {
@@ -4712,6 +4726,30 @@ func (h *Handler) UpdateOpenAIResponsesAccount(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "代理URL无效")
 		return
 	}
+	schedulerPriority, err := parseOptionalIntegerField(req.SchedulerPriority, "scheduler_priority", -99999, 99999)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	groupIDsUpdate, err := parseOptionalIntegerSliceField(req.GroupIDs, "group_ids")
+	if err != nil {
+		writeError(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	var groupIDs []int64
+	if groupIDsUpdate.Set {
+		groupIDs, err = h.verifyImportGroupIDs(ctx, groupIDsUpdate.Values)
+		if err != nil {
+			writeError(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		if len(groupIDs) > 0 {
+			if err := h.validateGroupChannelForRows(ctx, []*database.AccountRow{row}, groupIDs); err != nil {
+				writeError(c, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+	}
 	customHeaders, err := normalizeCustomHeaders(req.CustomHeaders)
 	if err != nil {
 		writeError(c, http.StatusBadRequest, err.Error())
@@ -4779,6 +4817,13 @@ func (h *Handler) UpdateOpenAIResponsesAccount(c *gin.Context) {
 	if row.GetCredentialBool(auth.TraeCNUpstreamCredentialKey) {
 		credentials[auth.TraeCNUpstreamCredentialKey] = true
 	}
+	if schedulerPriority.Set {
+		priority := int64(0)
+		if schedulerPriority.Value.Valid {
+			priority = schedulerPriority.Value.Int64
+		}
+		credentials["scheduler_priority"] = priority
+	}
 	if req.APIKey != "" {
 		credentials["api_key"] = req.APIKey
 	}
@@ -4795,9 +4840,21 @@ func (h *Handler) UpdateOpenAIResponsesAccount(c *gin.Context) {
 		writeInternalError(c, err)
 		return
 	}
+	if groupIDsUpdate.Set {
+		if err := h.db.SetAccountGroups(ctx, id, groupIDs); err != nil {
+			writeInternalError(c, err)
+			return
+		}
+	}
 	if h.store != nil {
 		h.store.ApplyOpenAIResponsesConfig(id, baseURL, req.APIKey, models, modelMapping, codexClientMetadataMode, codexPassthroughMode, req.ProxyURL)
 		h.store.ApplyAccountCustomHeaders(id, customHeaders)
+		if groupIDsUpdate.Set {
+			h.store.ApplyAccountGroups(id, groupIDs)
+		}
+		if schedulerPriority.Set {
+			h.store.ApplyAccountSchedulerPriority(id, nullableInt64Pointer(schedulerPriority.Value))
+		}
 	}
 	h.db.InsertAccountEventAsync(id, "updated", "manual_openai_responses")
 

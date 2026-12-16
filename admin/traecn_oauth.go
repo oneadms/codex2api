@@ -36,12 +36,13 @@ type traeCNOAuthCompleteRequest struct {
 }
 
 type traeCNOAuthClaimRequest struct {
-	LoginID  string          `json:"login_id"`
-	Name     string          `json:"name"`
-	Host     string          `json:"host"`
-	ProxyURL string          `json:"proxy_url"`
-	GroupIDs json.RawMessage `json:"group_ids"`
-	Enabled  *bool           `json:"enabled"`
+	LoginID           string          `json:"login_id"`
+	Name              string          `json:"name"`
+	Host              string          `json:"host"`
+	ProxyURL          string          `json:"proxy_url"`
+	GroupIDs          json.RawMessage `json:"group_ids"`
+	Enabled           *bool           `json:"enabled"`
+	SchedulerPriority *int64          `json:"scheduler_priority"`
 }
 
 // traeCNCallbackBase 推导 Trae 授权回调地址。Trae 授权页只接受
@@ -231,6 +232,10 @@ func (h *Handler) ClaimTraeCNOAuthAccount(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := validateSchedulerPriority(req.SchedulerPriority); err != nil {
+		writeError(c, http.StatusBadRequest, err.Error())
+		return
+	}
 	account := status.Account
 	if strings.TrimSpace(account.RefreshToken) == "" {
 		writeError(c, http.StatusBadGateway, "授权结果里没有 refresh_token，无法建号")
@@ -250,7 +255,7 @@ func (h *Handler) ClaimTraeCNOAuthAccount(c *gin.Context) {
 	if name == "" {
 		name = "traecn-oauth"
 	}
-	id, inserted, _, err := h.insertTraeCNAccountFromCredentials(ctx, name, host, proxyURL, account, h.loadTraeCNBindingIndex(ctx))
+	id, inserted, _, err := h.insertTraeCNAccountFromCredentials(ctx, name, host, proxyURL, account, req.SchedulerPriority, h.loadTraeCNBindingIndex(ctx))
 	if err != nil {
 		writeInternalError(c, err)
 		return
@@ -382,7 +387,7 @@ func (h *Handler) loadTraeCNBindingIndex(ctx context.Context) *traeCNBindingInde
 
 // insertTraeCNAccountFromCredentials 落库一个凭据已经齐备的 Trae CN 账号。
 // 返回的 reassignedFrom 非 0 表示数据里带的设备码已被该账号占用、本次重新分配了。
-func (h *Handler) insertTraeCNAccountFromCredentials(ctx context.Context, name, host, proxyURL string, account *auth.TraeCNOAuthAccount, codes *traeCNBindingIndex) (id int64, inserted bool, reassignedFrom int64, err error) {
+func (h *Handler) insertTraeCNAccountFromCredentials(ctx context.Context, name, host, proxyURL string, account *auth.TraeCNOAuthAccount, schedulerPriority *int64, codes *traeCNBindingIndex) (id int64, inserted bool, reassignedFrom int64, err error) {
 	// 导入数据里带的设备码先去重：已在号池里的（迁移前那份账号还在用）就重新分配，
 	// 避免出现两个账号共用一个设备码——那正是风控判定"同机批量登录"的依据。
 	device := account.Device
@@ -394,15 +399,18 @@ func (h *Handler) insertTraeCNAccountFromCredentials(ctx context.Context, name, 
 		log.Printf("[TRAECN] 设备码已被账号 #%d（不同 Trae 账号）占用，为 %q 重新分配一份", reassignedFrom, name)
 	}
 	credentials := map[string]interface{}{
-		"upstream_type":                           auth.UpstreamTraeCN,
-		"refresh_token":                           account.RefreshToken,
-		"traecn_host":                             host,
-		"plan_type":                               "traecn",
-		auth.TraeCNModelAllowlistCredentialKey:    []string{},
+		"upstream_type":                        auth.UpstreamTraeCN,
+		"refresh_token":                        account.RefreshToken,
+		"traecn_host":                          host,
+		"plan_type":                            "traecn",
+		auth.TraeCNModelAllowlistCredentialKey: []string{},
 		auth.TraeCNModelAllowlistSetCredentialKey: true,
 	}
 	for key, value := range device.CredentialUpdates() {
 		credentials[key] = value
+	}
+	if schedulerPriority != nil {
+		credentials["scheduler_priority"] = *schedulerPriority
 	}
 	if account.AccessToken != "" {
 		credentials["access_token"] = account.AccessToken
@@ -482,21 +490,22 @@ p{margin:0;color:#9aa7bc;font-size:14px;line-height:1.6}
 
 // TraeCNExportAccount 是导出/导入 JSON 里的单个账号。
 type TraeCNExportAccount struct {
-	Name         string   `json:"name,omitempty"`
-	Email        string   `json:"email,omitempty"`
-	UserID       string   `json:"user_id,omitempty"`
-	Host         string   `json:"host,omitempty"`
-	ProxyURL     string   `json:"proxy_url,omitempty"`
-	AccessToken  string   `json:"access_token,omitempty"`
-	RefreshToken string   `json:"refresh_token,omitempty"`
-	ExpiresAt    string   `json:"expires_at,omitempty"`
-	PlanType     string   `json:"plan_type,omitempty"`
-	UserTag      string   `json:"user_tag,omitempty"`
-	LoginRegion  string   `json:"login_region,omitempty"`
-	Models       []string `json:"models,omitempty"`
-	GroupIDs     []int64  `json:"group_ids,omitempty"`
-	Enabled      bool     `json:"enabled"`
-	Status       string   `json:"status,omitempty"`
+	Name              string   `json:"name,omitempty"`
+	Email             string   `json:"email,omitempty"`
+	UserID            string   `json:"user_id,omitempty"`
+	Host              string   `json:"host,omitempty"`
+	ProxyURL          string   `json:"proxy_url,omitempty"`
+	AccessToken       string   `json:"access_token,omitempty"`
+	RefreshToken      string   `json:"refresh_token,omitempty"`
+	ExpiresAt         string   `json:"expires_at,omitempty"`
+	PlanType          string   `json:"plan_type,omitempty"`
+	UserTag           string   `json:"user_tag,omitempty"`
+	LoginRegion       string   `json:"login_region,omitempty"`
+	Models            []string `json:"models,omitempty"`
+	GroupIDs          []int64  `json:"group_ids,omitempty"`
+	Enabled           bool     `json:"enabled"`
+	Status            string   `json:"status,omitempty"`
+	SchedulerPriority *int64   `json:"scheduler_priority,omitempty"`
 	// 设备码随账号一起迁移，避免导入后重新分配导致换设备。
 	MachineID string `json:"machine_id,omitempty"`
 	DeviceID  string `json:"device_id,omitempty"`
@@ -573,6 +582,7 @@ func traeCNExportAccountFromRow(row *database.AccountRow) TraeCNExportAccount {
 	account.UserTag = row.GetCredential("traecn_user_tag")
 	account.LoginRegion = row.GetCredential("traecn_login_region")
 	account.Models = row.GetCredentialStringSlice(auth.TraeCNModelAllowlistCredentialKey)
+	account.SchedulerPriority = accountSchedulerPriority(row)
 	// 导出实际生效的设备码（老账号可能还没落库绑定值），迁移后才能不换设备。
 	deviceIdentity := auth.TraeCNEffectiveDeviceIdentity(row)
 	account.MachineID = deviceIdentity.MachineID
@@ -582,22 +592,23 @@ func traeCNExportAccountFromRow(row *database.AccountRow) TraeCNExportAccount {
 
 // traeCNImportJSONAccount 是导入时接受的宽松结构：字段名兼容多种写法。
 type traeCNImportJSONAccount struct {
-	Name         string          `json:"name"`
-	Email        string          `json:"email"`
-	UserID       string          `json:"user_id"`
-	Host         string          `json:"host"`
-	ProxyURL     string          `json:"proxy_url"`
-	AccessToken  string          `json:"access_token"`
-	RefreshToken string          `json:"refresh_token"`
-	ExpiresAt    string          `json:"expires_at"`
-	PlanType     string          `json:"plan_type"`
-	UserTag      string          `json:"user_tag"`
-	LoginRegion  string          `json:"login_region"`
-	Models       []string        `json:"models"`
-	GroupIDs     json.RawMessage `json:"group_ids"`
-	Enabled      *bool           `json:"enabled"`
-	MachineID    string          `json:"machine_id"`
-	DeviceID     string          `json:"device_id"`
+	Name              string          `json:"name"`
+	Email             string          `json:"email"`
+	UserID            string          `json:"user_id"`
+	Host              string          `json:"host"`
+	ProxyURL          string          `json:"proxy_url"`
+	AccessToken       string          `json:"access_token"`
+	RefreshToken      string          `json:"refresh_token"`
+	ExpiresAt         string          `json:"expires_at"`
+	PlanType          string          `json:"plan_type"`
+	UserTag           string          `json:"user_tag"`
+	LoginRegion       string          `json:"login_region"`
+	Models            []string        `json:"models"`
+	GroupIDs          json.RawMessage `json:"group_ids"`
+	Enabled           *bool           `json:"enabled"`
+	SchedulerPriority *int64          `json:"scheduler_priority"`
+	MachineID         string          `json:"machine_id"`
+	DeviceID          string          `json:"device_id"`
 }
 
 // TraeCNImportJSON 导入 Trae CN 账号 JSON。支持三种输入：
@@ -607,14 +618,15 @@ type traeCNImportJSONAccount struct {
 //	{"refresh_token":"..."}         单个账号对象。
 func (h *Handler) TraeCNImportJSON(c *gin.Context) {
 	var req struct {
-		Accounts       json.RawMessage `json:"accounts"`
-		JSON           string          `json:"json"`
-		Name           string          `json:"name"`
-		Host           string          `json:"host"`
-		ProxyURL       string          `json:"proxy_url"`
-		GroupIDs       json.RawMessage `json:"group_ids"`
-		Enabled        *bool           `json:"enabled"`
-		AllowDuplicate bool            `json:"allow_duplicate"`
+		Accounts          json.RawMessage `json:"accounts"`
+		JSON              string          `json:"json"`
+		Name              string          `json:"name"`
+		Host              string          `json:"host"`
+		ProxyURL          string          `json:"proxy_url"`
+		GroupIDs          json.RawMessage `json:"group_ids"`
+		Enabled           *bool           `json:"enabled"`
+		AllowDuplicate    bool            `json:"allow_duplicate"`
+		SchedulerPriority *int64          `json:"scheduler_priority"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		writeError(c, http.StatusBadRequest, "请求格式错误")
@@ -639,6 +651,10 @@ func (h *Handler) TraeCNImportJSON(c *gin.Context) {
 	}
 	if len(items) > traeCNImportMaxAccounts {
 		writeError(c, http.StatusBadRequest, fmt.Sprintf("单次最多导入 %d 个 Trae CN 账号", traeCNImportMaxAccounts))
+		return
+	}
+	if err := validateSchedulerPriority(req.SchedulerPriority); err != nil {
+		writeError(c, http.StatusBadRequest, err.Error())
 		return
 	}
 	defaultHost, err := auth.NormalizeTraeCNHost(traeCNFirstNonEmpty(req.Host, items[0].Host))
@@ -728,8 +744,17 @@ func (h *Handler) TraeCNImportJSON(c *gin.Context) {
 		if parsed, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(item.ExpiresAt)); parseErr == nil {
 			account.ExpiresAt = parsed
 		}
+		schedulerPriority := req.SchedulerPriority
+		if item.SchedulerPriority != nil {
+			schedulerPriority = item.SchedulerPriority
+		}
+		if err := validateSchedulerPriority(schedulerPriority); err != nil {
+			result.Error = err.Error()
+			results = append(results, result)
+			continue
+		}
 		holder := codes.userHolder(item.UserID)
-		id, inserted, reassignedFrom, insertErr := h.insertTraeCNAccountFromCredentials(ctx, name, host, proxyURL, account, codes)
+		id, inserted, reassignedFrom, insertErr := h.insertTraeCNAccountFromCredentials(ctx, name, host, proxyURL, account, schedulerPriority, codes)
 		if insertErr != nil {
 			result.Error = insertErr.Error()
 			results = append(results, result)

@@ -66,7 +66,7 @@ const SAVE_ERROR_TOAST: Record<QuickConfigReadySaveError, string> = {
   invalid_headers: "自定义请求头必须是 JSON 对象，且所有值必须是字符串",
   invalid_score: "自定义加权分必须在 -200 到 200 之间",
   invalid_concurrency: "基础并发覆盖必须大于等于 1",
-  invalid_priority: "调度优先级必须在 -100 到 100 之间",
+  invalid_priority: "调度优先级必须在 -99999 到 99999 之间",
 };
 
 interface AccountQuickConfigSheetProps {

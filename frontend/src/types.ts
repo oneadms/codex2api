@@ -1116,6 +1116,7 @@ export interface AddOpenAIResponsesAccountRequest {
   responses_upstream_transport?: ResponsesUpstreamTransport
   proxy_url: string
   custom_headers?: Record<string, string> | null
+  scheduler_priority?: number | null
 }
 
 export interface UpdateOpenAIResponsesAccountRequest {
@@ -1124,12 +1125,14 @@ export interface UpdateOpenAIResponsesAccountRequest {
   api_key?: string
   balance_query_url?: string
   models: string[]
+  group_ids?: number[]
   model_mapping?: string
   codex_client_metadata_mode?: CodexClientMetadataMode
   codex_passthrough_mode?: CodexPassthroughMode
   responses_upstream_transport?: ResponsesUpstreamTransport
   proxy_url: string
   custom_headers?: Record<string, string> | null
+  scheduler_priority?: number | null
 }
 
 export interface FetchOpenAIResponsesModelsRequest {
@@ -1178,6 +1181,7 @@ export interface AddTraeCNAccountsRequest {
   proxy_url?: string
   group_ids?: number[]
   enabled?: boolean
+  scheduler_priority?: number | null
 }
 
 export interface TraeCNImportItem {
@@ -1208,6 +1212,7 @@ export interface UpdateTraeCNAccountRequest {
   group_ids?: number[]
   /** 空字符串表示不改动账号当前的积分池设置。 */
   credits_pool?: TraeCNCreditsPoolMode | ''
+  scheduler_priority?: number | null
 }
 
 /** Trae CN 的积分按客户端分池：code 走 IDE，work 走 Work 端，两个池各自消耗、互不通用。 */
@@ -1324,6 +1329,7 @@ export interface TraeCNJSONImportRequest {
   group_ids?: number[]
   enabled?: boolean
   allow_duplicate?: boolean
+  scheduler_priority?: number | null
 }
 
 /** 导出的单个 Trae CN 账号（含明文 refresh_token）。 */
@@ -1343,6 +1349,7 @@ export interface TraeCNExportAccount {
   group_ids?: number[]
   enabled: boolean
   status?: string
+  scheduler_priority?: number | null
   /** 设备码随账号迁移，导入后不重新分配。 */
   machine_id?: string
   device_id?: string

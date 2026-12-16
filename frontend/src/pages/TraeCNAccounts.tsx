@@ -42,6 +42,7 @@ import type {
   TraeCNCreditsPoolMode,
   TraeCNImportItem,
   TraeCNOAuthStatusResponse,
+  UpdateOpenAIResponsesAccountRequest,
 } from "../types";
 import {
   parseTraeCNImportJSON,
@@ -174,6 +175,28 @@ function TraeCNConcurrencyBadge({ account }: { account: AccountRow }) {
   );
 }
 
+function TraeCNSchedulerPriorityBadge({ account }: { account: AccountRow }) {
+  const { t } = useTranslation();
+  const raw = account.scheduler_priority;
+  const priority = typeof raw === "number" && Number.isFinite(raw) ? Math.trunc(raw) : 0;
+  const value = priority > 0 ? `+${priority}` : String(priority);
+  const tone =
+    priority > 0
+      ? "border-blue-500/25 bg-blue-500/10 text-blue-700 dark:text-blue-300"
+      : priority < 0
+        ? "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+        : "border-border bg-muted/40 text-muted-foreground";
+
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${tone}`}
+      title={t("accounts.schedulerPriorityBadgeTitle", { value })}
+    >
+      P {value}
+    </span>
+  );
+}
+
 // 状态筛选与 Codex/Claude 对齐：normal=正常可调度（scheduling 同义），
 // rate_limited=限流（TraeCN 的积分耗尽/429 冷却都会落到这里），
 // disabled/error 保持原语义。旧值 active 仍接受，等价于 scheduling。
@@ -181,11 +204,50 @@ type StatusFilter = "all" | "normal" | "scheduling" | "rate_limited" | "disabled
 const TRAECN_STATUS_FILTER_ALIASES: Record<string, Exclude<StatusFilter, "all">> = {
   active: "scheduling",
 };
-type SortKey = "importTime" | "updatedAt";
-const SORT_FIELD: Record<SortKey, "created_at" | "updated_at"> = {
+type SortKey = "priority" | "importTime" | "updatedAt";
+const SORT_FIELD: Record<SortKey, "scheduler_priority" | "created_at" | "updated_at"> = {
+  priority: "scheduler_priority",
   importTime: "created_at",
   updatedAt: "updated_at",
 };
+
+const MIN_SCHEDULER_PRIORITY = -99999;
+const MAX_SCHEDULER_PRIORITY = 99999;
+
+function formatSchedulerPriorityInput(value?: number | null): string {
+  if (typeof value !== "number" || value === 0) return "";
+  return String(Math.trunc(value));
+}
+
+function parseSchedulerPriorityInput(value: string): { valid: boolean; value: number | null } {
+  const trimmed = value.trim();
+  if (!trimmed) return { valid: true, value: null };
+  if (!/^-?\d+$/.test(trimmed)) return { valid: false, value: null };
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isFinite(parsed) || parsed < MIN_SCHEDULER_PRIORITY || parsed > MAX_SCHEDULER_PRIORITY) {
+    return { valid: false, value: null };
+  }
+  return { valid: true, value: parsed === 0 ? null : parsed };
+}
+
+function SchedulerPriorityField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const { t } = useTranslation();
+  const invalid = value.trim() !== "" && !parseSchedulerPriorityInput(value).valid;
+  return (
+    <label className="block space-y-1.5">
+      <span className="text-xs font-semibold text-muted-foreground">{t("accounts.schedulerPriorityLabel")}</span>
+      <Input
+        inputMode="numeric"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={t("accounts.schedulerPriorityPlaceholder")}
+      />
+      <span className={`block text-[11px] ${invalid ? "text-destructive" : "text-muted-foreground"}`}>
+        {invalid ? t("accounts.schedulerPriorityRange") : t("accounts.schedulerPriorityDefault")}
+      </span>
+    </label>
+  );
+}
 
 function parseLines(value: string): string[] {
   const seen = new Set<string>();
@@ -721,11 +783,11 @@ function AccountActions({
           <Button variant="ghost" size="icon-xs" title={t("traecn.syncModels")} aria-label={t("traecn.syncModels")} disabled={isBusy} onClick={onSyncModels}>
             <ListRestart className={cn("size-3.5", busy === "syncModels" && "animate-spin")} />
           </Button>
-          <Button variant="ghost" size="icon-xs" title={t("traecn.editAccount")} disabled={isBusy} onClick={onEdit}>
-            <Edit3 className="size-3.5" />
-          </Button>
         </>
       )}
+      <Button variant="ghost" size="icon-xs" title={t("traecn.editAccount")} disabled={isBusy} onClick={onEdit}>
+        <Edit3 className="size-3.5" />
+      </Button>
       <Button variant="ghost" size="icon-xs" title={account.enabled === false ? t("traecn.enableAccount") : t("traecn.disableAccount")} disabled={isBusy} onClick={onToggle}>
         {account.enabled === false ? <Power className="size-3.5" /> : <PowerOff className="size-3.5" />}
       </Button>
@@ -791,10 +853,29 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
     group_ids: [],
   });
   const [responsesModelDraft, setResponsesModelDraft] = useState("");
+  const [responsesSchedulerPriorityInput, setResponsesSchedulerPriorityInput] = useState("");
   const [responsesModelsLoading, setResponsesModelsLoading] = useState(false);
   const [responsesAdding, setResponsesAdding] = useState(false);
+  const [responsesEditForm, setResponsesEditForm] = useState<UpdateOpenAIResponsesAccountRequest>({
+    name: "",
+    base_url: "https://api.openai.com",
+    api_key: "",
+    balance_query_url: "",
+    models: [],
+    group_ids: [],
+    model_mapping: "",
+    codex_client_metadata_mode: "auto",
+    codex_passthrough_mode: "off",
+    responses_upstream_transport: "http",
+    proxy_url: "",
+    custom_headers: null,
+    scheduler_priority: null,
+  });
+  const [responsesEditModelDraft, setResponsesEditModelDraft] = useState("");
+  const [responsesEditPriorityInput, setResponsesEditPriorityInput] = useState("");
+  const [responsesEditModelsLoading, setResponsesEditModelsLoading] = useState(false);
   const [addMethod, setAddMethod] = useState<"oauth" | "rt" | "json">("oauth");
-  const [addForm, setAddForm] = useState({ name: "", refreshTokens: "", host: DEFAULT_HOST, proxyURL: "", groupIDs: [] as number[], enabled: true });
+  const [addForm, setAddForm] = useState({ name: "", refreshTokens: "", host: DEFAULT_HOST, proxyURL: "", groupIDs: [] as number[], enabled: true, schedulerPriority: "" });
   const [addResult, setAddResult] = useState<AddTraeCNAccountsResponse | null>(null);
   const [adding, setAdding] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -824,7 +905,7 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
   const [jsonText, setJsonText] = useState("");
   const jsonFileRef = useRef<HTMLInputElement | null>(null);
   const [editing, setEditing] = useState<AccountRow | null>(null);
-  const [editForm, setEditForm] = useState({ name: "", host: DEFAULT_HOST, proxyURL: "", groupIDs: [] as number[], creditsPool: "auto" as TraeCNCreditsPoolMode });
+  const [editForm, setEditForm] = useState({ name: "", host: DEFAULT_HOST, proxyURL: "", groupIDs: [] as number[], creditsPool: "auto" as TraeCNCreditsPoolMode, schedulerPriority: "" });
   const [saving, setSaving] = useState(false);
 
   const reloadGroups = useCallback(async () => {
@@ -913,7 +994,7 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
 
   const openAdd = () => {
     setAddResult(null);
-    setAddForm({ name: "", refreshTokens: "", host: DEFAULT_HOST, proxyURL: "", groupIDs: [], enabled: true });
+    setAddForm({ name: "", refreshTokens: "", host: DEFAULT_HOST, proxyURL: "", groupIDs: [], enabled: true, schedulerPriority: "" });
     setJsonText("");
     resetOAuthSession();
     setAddMethod("oauth");
@@ -930,6 +1011,7 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
       traecn_channel: true,
     });
     setResponsesModelDraft("");
+    setResponsesSchedulerPriorityInput("");
     setShowResponsesAdd(true);
   };
 
@@ -968,11 +1050,52 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
     }
   };
 
+  const addResponsesEditModels = (value: string) => {
+    const models = parseLines(value);
+    if (models.length === 0) return;
+    setResponsesEditForm((form) => ({
+      ...form,
+      models: [...new Set([...form.models, ...models])],
+    }));
+    setResponsesEditModelDraft("");
+  };
+
+  const fetchResponsesEditModels = async () => {
+    if (!editing?.openai_responses_api) return;
+    setResponsesEditModelsLoading(true);
+    try {
+      const result = await api.fetchOpenAIResponsesModels({
+        account_id: editing.id,
+        base_url: responsesEditForm.base_url,
+        api_key: responsesEditForm.api_key ?? "",
+        proxy_url: responsesEditForm.proxy_url,
+      });
+      setResponsesEditForm((form) => ({
+        ...form,
+        base_url: result.base_url || form.base_url,
+        models: result.models ?? [],
+      }));
+      showToast(t("accounts.openaiModelsFetchSuccess", { count: result.models?.length ?? 0 }));
+    } catch (fetchError) {
+      showToast(t("accounts.openaiModelsFetchFailed", { error: getErrorMessage(fetchError) }), "error");
+    } finally {
+      setResponsesEditModelsLoading(false);
+    }
+  };
+
   const submitResponsesAccount = async () => {
     if (!responsesForm.api_key.trim() || responsesForm.models.length === 0) return;
+    const schedulerPriority = parseSchedulerPriorityInput(responsesSchedulerPriorityInput);
+    if (!schedulerPriority.valid) {
+      showToast(t("accounts.schedulerPriorityRange"), "error");
+      return;
+    }
     setResponsesAdding(true);
     try {
-      const result = await api.addOpenAIResponsesAccount(responsesForm);
+      const result = await api.addOpenAIResponsesAccount({
+        ...responsesForm,
+        scheduler_priority: schedulerPriority.value,
+      });
       showToast(result.warning || t("traecn.responsesAccountAdded"), result.warning ? "warning" : "success");
       setShowResponsesAdd(false);
       await reload(true);
@@ -994,6 +1117,11 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
   const submitAdd = async () => {
     const tokens = parseLines(addForm.refreshTokens);
     if (tokens.length === 0) { showToast(t("traecn.refreshTokenRequired"), "error"); return; }
+    const schedulerPriority = parseSchedulerPriorityInput(addForm.schedulerPriority);
+    if (!schedulerPriority.valid) {
+      showToast(t("accounts.schedulerPriorityRange"), "error");
+      return;
+    }
     setAdding(true);
     try {
       const result = await api.addTraeCNAccounts({
@@ -1003,6 +1131,7 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
         proxy_url: addForm.proxyURL.trim(),
         group_ids: addForm.groupIDs,
         enabled: addForm.enabled,
+        scheduler_priority: schedulerPriority.value,
       });
       setAddResult(result);
       showToast(t("traecn.importFinished", { success: result.success, failed: result.failed }), result.failed ? "warning" : "success");
@@ -1018,6 +1147,11 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
     oauthClaimingRef.current = true;
     setOauthClaiming(true);
     try {
+      const schedulerPriority = parseSchedulerPriorityInput(addFormRef.current.schedulerPriority);
+      if (!schedulerPriority.valid) {
+        showToast(t("accounts.schedulerPriorityRange"), "error");
+        return;
+      }
       const result = await api.claimTraeCNOAuthAccount({
         login_id: status.login_id,
         name: addFormRef.current.name.trim() || undefined,
@@ -1025,6 +1159,7 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
         proxy_url: addFormRef.current.proxyURL.trim(),
         group_ids: addFormRef.current.groupIDs,
         enabled: addFormRef.current.enabled,
+        scheduler_priority: schedulerPriority.value,
       });
       showToast(t("traecn.oauthClaimed", { id: result.id }), "success");
       if (result.warning) showToast(result.warning, "warning");
@@ -1110,6 +1245,11 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
     if (picked.length === 0) { showToast(t("traecn.jsonNothingSelected"), "error"); return; }
     const accounts = selectTraeCNImportEntries(jsonText, picked);
     if (accounts.length === 0) { showToast(t("traecn.jsonNothingSelected"), "error"); return; }
+    const schedulerPriority = parseSchedulerPriorityInput(addForm.schedulerPriority);
+    if (!schedulerPriority.valid) {
+      showToast(t("accounts.schedulerPriorityRange"), "error");
+      return;
+    }
     setImporting(true);
     setAdding(true);
     try {
@@ -1120,6 +1260,7 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
         proxy_url: addForm.proxyURL.trim(),
         group_ids: addForm.groupIDs,
         enabled: addForm.enabled,
+        scheduler_priority: schedulerPriority.value,
       });
       setAddResult(result);
       showToast(t("traecn.importFinished", { success: result.success, failed: result.failed }), result.failed ? "warning" : "success");
@@ -1252,7 +1393,36 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
     }
   };
 
-  const openEdit = (account: AccountRow) => {
+  const openEdit = async (account: AccountRow) => {
+    if (account.openai_responses_api) {
+      setBusy({ id: account.id, action: "edit" });
+      try {
+        const detail = await api.getAccount(account.id);
+        setResponsesEditForm({
+          name: detail.name ?? "",
+          base_url: detail.base_url ?? "https://api.openai.com",
+          api_key: "",
+          balance_query_url: detail.balance_query_url ?? "",
+          models: detail.models ?? [],
+          group_ids: detail.group_ids ?? [],
+          model_mapping: detail.model_mapping ?? "",
+          codex_client_metadata_mode: detail.codex_client_metadata_mode ?? "auto",
+          codex_passthrough_mode: detail.codex_passthrough_mode ?? "off",
+          responses_upstream_transport: detail.responses_upstream_transport ?? "http",
+          proxy_url: detail.proxy_url ?? "",
+          custom_headers: detail.custom_headers ?? null,
+          scheduler_priority: detail.scheduler_priority ?? null,
+        });
+        setResponsesEditModelDraft("");
+        setResponsesEditPriorityInput(formatSchedulerPriorityInput(detail.scheduler_priority));
+        setEditing(detail);
+      } catch (loadError) {
+        showToast(getErrorMessage(loadError), "error");
+      } finally {
+        setBusy(null);
+      }
+      return;
+    }
     setEditing(account);
     setEditForm({
       name: account.name ?? "",
@@ -1260,11 +1430,49 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
       proxyURL: account.proxy_url ?? "",
       groupIDs: account.group_ids ?? [],
       creditsPool: account.traecn_credits_pool ?? "auto",
+      schedulerPriority: formatSchedulerPriorityInput(account.scheduler_priority),
     });
   };
 
   const submitEdit = async () => {
     if (!editing) return;
+    if (editing.openai_responses_api) {
+      if (!responsesEditForm.base_url.trim() || responsesEditForm.models.length === 0) {
+        showToast(t("accounts.openaiAccountInvalid"), "error");
+        return;
+      }
+      const schedulerPriority = parseSchedulerPriorityInput(responsesEditPriorityInput);
+      if (!schedulerPriority.valid) {
+        showToast(t("accounts.schedulerPriorityRange"), "error");
+        return;
+      }
+      setSaving(true);
+      try {
+        await api.updateOpenAIResponsesAccount(editing.id, {
+          ...responsesEditForm,
+          name: responsesEditForm.name?.trim() ?? "",
+          base_url: responsesEditForm.base_url.trim(),
+          api_key: responsesEditForm.api_key?.trim() || undefined,
+          proxy_url: responsesEditForm.proxy_url.trim(),
+          models: responsesEditForm.models,
+          group_ids: responsesEditForm.group_ids ?? [],
+          scheduler_priority: schedulerPriority.value,
+        });
+        showToast(t("accounts.openaiAccountSaveSuccess"), "success");
+        setEditing(null);
+        await reload(true);
+      } catch (saveError) {
+        showToast(t("accounts.openaiAccountSaveFailed", { error: getErrorMessage(saveError) }), "error");
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+    const schedulerPriority = parseSchedulerPriorityInput(editForm.schedulerPriority);
+    if (!schedulerPriority.valid) {
+      showToast(t("accounts.schedulerPriorityRange"), "error");
+      return;
+    }
     setSaving(true);
     try {
       await api.updateTraeCNAccount(editing.id, {
@@ -1273,6 +1481,7 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
         proxy_url: editForm.proxyURL.trim(),
         group_ids: editForm.groupIDs,
         credits_pool: editForm.creditsPool,
+        scheduler_priority: schedulerPriority.value,
       });
       showToast(t("traecn.editSuccess"), "success");
       setEditing(null);
@@ -1743,6 +1952,7 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
                   />
                 </TableHead>
                 <TableHead className="text-[13px] font-semibold">{t("traecn.columnAccount")}</TableHead>
+                {renderSortHead("priority", t("accounts.schedulerPriorityColumn"))}
                 <TableHead className="text-[13px] font-semibold">{t("traecn.columnModels")}</TableHead>
                 <TableHead className="text-[13px] font-semibold">{t("traecn.columnCredits")}</TableHead>
                 <TableHead className="text-[13px] font-semibold" title={t("traecn.gatewayUSDHint")}>{t("traecn.gatewayUSD")}</TableHead>
@@ -1793,6 +2003,9 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
                       </button>
                     </TableCell>
                     <TableCell className="align-top">
+                      <TraeCNSchedulerPriorityBadge account={account} />
+                    </TableCell>
+                    <TableCell className="align-top">
                       <TraeCNModelsCell account={account} catalog={models} onOpen={() => setModelsAccount(account)} />
                     </TableCell>
                     <TableCell><TraeCNCreditsCell state={creditStates[account.id]} onRefresh={() => void refreshCredits(account.id)} /></TableCell>
@@ -1824,7 +2037,7 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
                       </div>
                     </TableCell>
                     <TableCell className="text-right">
-                      <AccountActions account={account} busy={accountBusy} onTest={() => setTestingAccount(account)} onRefresh={() => void runAccountAction(account, "refresh")} onSyncModels={() => void runAccountAction(account, "syncModels")} onCheckin={() => void runAccountAction(account, "checkin")} onEdit={() => openEdit(account)} onToggle={() => void runAccountAction(account, "toggle")} onDelete={() => void runAccountAction(account, "delete")} />
+                      <AccountActions account={account} busy={accountBusy} onTest={() => setTestingAccount(account)} onRefresh={() => void runAccountAction(account, "refresh")} onSyncModels={() => void runAccountAction(account, "syncModels")} onCheckin={() => void runAccountAction(account, "checkin")} onEdit={() => void openEdit(account)} onToggle={() => void runAccountAction(account, "toggle")} onDelete={() => void runAccountAction(account, "delete")} />
                     </TableCell>
                   </TableRow>
                 );
@@ -1868,6 +2081,7 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
                   <div className="flex shrink-0 flex-col items-end gap-1">
                     <StatusBadge status={account.status} />
                     <TraeCNConcurrencyBadge account={account} />
+                    <TraeCNSchedulerPriorityBadge account={account} />
                   </div>
                 </div>
                 <div className="mt-3 space-y-3 border-t border-border pt-3">
@@ -1893,7 +2107,7 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
                   <span className="text-[10px] text-muted-foreground" title={formatBeijingTime(account.created_at)}>
                     {t("accounts.importTime")}: {formatBeijingTime(account.created_at).slice(0, 10)}
                   </span>
-                  <AccountActions account={account} busy={accountBusy} onTest={() => setTestingAccount(account)} onRefresh={() => void runAccountAction(account, "refresh")} onSyncModels={() => void runAccountAction(account, "syncModels")} onCheckin={() => void runAccountAction(account, "checkin")} onEdit={() => openEdit(account)} onToggle={() => void runAccountAction(account, "toggle")} onDelete={() => void runAccountAction(account, "delete")} />
+                  <AccountActions account={account} busy={accountBusy} onTest={() => setTestingAccount(account)} onRefresh={() => void runAccountAction(account, "refresh")} onSyncModels={() => void runAccountAction(account, "syncModels")} onCheckin={() => void runAccountAction(account, "checkin")} onEdit={() => void openEdit(account)} onToggle={() => void runAccountAction(account, "toggle")} onDelete={() => void runAccountAction(account, "delete")} />
                 </div>
               </article>
             );
@@ -1926,6 +2140,7 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
             <label className="block space-y-1.5"><span className="text-xs font-semibold text-muted-foreground">{t("traecn.nameLabel")}</span><Input value={addForm.name} onChange={(event) => setAddForm((form) => ({ ...form, name: event.target.value }))} placeholder={t("traecn.namePlaceholder")} /></label>
             <label className="block space-y-1.5"><span className="text-xs font-semibold text-muted-foreground">{t("traecn.hostLabel")}</span><Input value={addForm.host} onChange={(event) => setAddForm((form) => ({ ...form, host: event.target.value }))} placeholder={DEFAULT_HOST} /></label>
           </div>
+          <SchedulerPriorityField value={addForm.schedulerPriority} onChange={(value) => setAddForm((form) => ({ ...form, schedulerPriority: value }))} />
           <label className="block space-y-1.5"><span className="text-xs font-semibold text-muted-foreground">{t("traecn.proxyLabel")}</span><Input value={addForm.proxyURL} onChange={(event) => setAddForm((form) => ({ ...form, proxyURL: event.target.value }))} placeholder="http://127.0.0.1:7890" /></label>
           <div className="space-y-1.5"><span className="text-xs font-semibold text-muted-foreground">{t("accounts.importGroupsLabel")}</span><AccountGroupMultiSelect groups={traeGroups} value={addForm.groupIDs} onChange={(value) => setAddForm((form) => ({ ...form, groupIDs: value }))} placeholder={t("accounts.importGroupsPlaceholder")} emptyLabel={t("accounts.groupsNone")} selectedLabel={t("accounts.groupsSelected", { count: addForm.groupIDs.length })} /></div>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={addForm.enabled} onChange={(event) => setAddForm((form) => ({ ...form, enabled: event.target.checked }))} className="size-4 accent-primary" />{t("traecn.enableOnImport")}</label>
@@ -1968,6 +2183,7 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
             <span className="text-xs font-semibold text-muted-foreground">{t("traecn.proxyLabel")}</span>
             <Input value={responsesForm.proxy_url} onChange={(event) => setResponsesForm((form) => ({ ...form, proxy_url: event.target.value }))} placeholder="http://127.0.0.1:7890" />
           </label>
+          <SchedulerPriorityField value={responsesSchedulerPriorityInput} onChange={setResponsesSchedulerPriorityInput} />
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-muted-foreground">{t("accounts.openaiModels")} *</span>
@@ -2136,6 +2352,7 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
             <label className="block space-y-1.5"><span className="text-xs font-semibold text-muted-foreground">{t("traecn.nameLabel")}</span><Input value={addForm.name} onChange={(event) => setAddForm((form) => ({ ...form, name: event.target.value }))} placeholder={t("traecn.namePlaceholder")} /></label>
             <label className="block space-y-1.5"><span className="text-xs font-semibold text-muted-foreground">{t("traecn.hostLabel")}</span><Input value={addForm.host} onChange={(event) => setAddForm((form) => ({ ...form, host: event.target.value }))} placeholder={DEFAULT_HOST} /></label>
           </div>
+          <SchedulerPriorityField value={addForm.schedulerPriority} onChange={(value) => setAddForm((form) => ({ ...form, schedulerPriority: value }))} />
           <label className="block space-y-1.5"><span className="text-xs font-semibold text-muted-foreground">{t("traecn.proxyLabel")}</span><Input value={addForm.proxyURL} onChange={(event) => setAddForm((form) => ({ ...form, proxyURL: event.target.value }))} placeholder="http://127.0.0.1:7890" /></label>
           <div className="rounded-lg border border-border bg-muted/25 px-3 py-2 text-xs leading-relaxed text-muted-foreground">{t("traecn.modelsFromUpstreamHint")}</div>
           <div className="space-y-1.5"><span className="text-xs font-semibold text-muted-foreground">{t("accounts.importGroupsLabel")}</span><AccountGroupMultiSelect groups={traeGroups} value={addForm.groupIDs} onChange={(value) => setAddForm((form) => ({ ...form, groupIDs: value }))} placeholder={t("accounts.importGroupsPlaceholder")} emptyLabel={t("accounts.groupsNone")} selectedLabel={t("accounts.groupsSelected", { count: addForm.groupIDs.length })} /></div>
@@ -2144,26 +2361,78 @@ export default function TraeCNAccounts({ headerSlot }: { headerSlot?: ReactNode 
         </div>
       </Modal>
 
-      <Modal show={Boolean(editing)} title={t("traecn.editTitle")} onClose={() => { if (!saving) setEditing(null); }} contentClassName="sm:max-w-[560px]" footer={<><Button variant="outline" onClick={() => setEditing(null)} disabled={saving}>{t("common.cancel")}</Button><Button onClick={() => void submitEdit()} disabled={saving}>{saving ? <Loader2 className="size-4 animate-spin" /> : null}{saving ? t("common.saving") : t("common.save")}</Button></>}>
+      <Modal show={Boolean(editing)} title={t("traecn.editTitle")} onClose={() => { if (!saving) setEditing(null); }} contentClassName={editing?.openai_responses_api ? "sm:max-w-[680px]" : "sm:max-w-[560px]"} footer={<><Button variant="outline" onClick={() => setEditing(null)} disabled={saving}>{t("common.cancel")}</Button><Button onClick={() => void submitEdit()} disabled={saving}>{saving ? <Loader2 className="size-4 animate-spin" /> : null}{saving ? t("common.saving") : t("common.save")}</Button></>}>
         <div className="space-y-4">
-          <label className="block space-y-1.5"><span className="text-xs font-semibold text-muted-foreground">{t("traecn.nameLabel")}</span><Input value={editForm.name} onChange={(event) => setEditForm((form) => ({ ...form, name: event.target.value }))} /></label>
-          <label className="block space-y-1.5"><span className="text-xs font-semibold text-muted-foreground">{t("traecn.hostLabel")}</span><Input value={editForm.host} onChange={(event) => setEditForm((form) => ({ ...form, host: event.target.value }))} /></label>
-          <label className="block space-y-1.5"><span className="text-xs font-semibold text-muted-foreground">{t("traecn.proxyLabel")}</span><Input value={editForm.proxyURL} onChange={(event) => setEditForm((form) => ({ ...form, proxyURL: event.target.value }))} /></label>
-          <div className="space-y-1.5">
-            <span className="text-xs font-semibold text-muted-foreground">{t("traecn.creditsPoolLabel")}</span>
-            <Select
-              value={editForm.creditsPool}
-              options={[
-                { value: "auto", label: t("traecn.creditsPoolAuto") },
-                { value: "code", label: t("traecn.creditsPoolCodeOnly") },
-                { value: "work", label: t("traecn.creditsPoolWorkOnly") },
-              ]}
-              onValueChange={(value) => setEditForm((form) => ({ ...form, creditsPool: value as TraeCNCreditsPoolMode }))}
-            />
-            <span className="block text-[11px] text-muted-foreground">{t("traecn.creditsPoolHint")}</span>
-          </div>
-          <div className="rounded-lg border border-border bg-muted/25 px-3 py-2 text-xs leading-relaxed text-muted-foreground">{t("traecn.modelsFromUpstreamHint")}</div>
-          <div className="space-y-1.5"><span className="text-xs font-semibold text-muted-foreground">{t("accounts.groupsLabel")}</span><AccountGroupMultiSelect groups={traeGroups} value={editForm.groupIDs} onChange={(value) => setEditForm((form) => ({ ...form, groupIDs: value }))} placeholder={t("accounts.groupsPlaceholder")} emptyLabel={t("accounts.groupsNone")} selectedLabel={t("accounts.groupsSelected", { count: editForm.groupIDs.length })} /></div>
+          {editing?.openai_responses_api ? (
+            <>
+              <label className="block space-y-1.5">
+                <span className="text-xs font-semibold text-muted-foreground">{t("accounts.openaiNameLabel")}</span>
+                <Input value={responsesEditForm.name ?? ""} onChange={(event) => setResponsesEditForm((form) => ({ ...form, name: event.target.value }))} placeholder={t("accounts.openaiNamePlaceholder")} />
+              </label>
+              <label className="block space-y-1.5">
+                <span className="text-xs font-semibold text-muted-foreground">{t("accounts.openaiBaseUrl")} *</span>
+                <Input value={responsesEditForm.base_url} onChange={(event) => setResponsesEditForm((form) => ({ ...form, base_url: event.target.value }))} placeholder="https://api.openai.com" />
+              </label>
+              <label className="block space-y-1.5">
+                <span className="text-xs font-semibold text-muted-foreground">{t("accounts.openaiApiKey")}</span>
+                <Input type="password" value={responsesEditForm.api_key ?? ""} onChange={(event) => setResponsesEditForm((form) => ({ ...form, api_key: event.target.value }))} placeholder={t("accounts.openaiApiKeyKeepPlaceholder")} />
+              </label>
+              <label className="block space-y-1.5">
+                <span className="text-xs font-semibold text-muted-foreground">{t("traecn.proxyLabel")}</span>
+                <Input value={responsesEditForm.proxy_url} onChange={(event) => setResponsesEditForm((form) => ({ ...form, proxy_url: event.target.value }))} placeholder="http://127.0.0.1:7890" />
+              </label>
+              <SchedulerPriorityField value={responsesEditPriorityInput} onChange={setResponsesEditPriorityInput} />
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-muted-foreground">{t("accounts.openaiModels")} *</span>
+                  <Button type="button" variant="outline" size="sm" onClick={() => void fetchResponsesEditModels()} disabled={responsesEditModelsLoading}>
+                    <RefreshCw className={cn("size-3.5", responsesEditModelsLoading && "animate-spin")} />
+                    {responsesEditModelsLoading ? t("accounts.openaiModelsFetching") : t("accounts.openaiModelsFetch")}
+                  </Button>
+                </div>
+                <div className="flex gap-2">
+                  <Input value={responsesEditModelDraft} onChange={(event) => setResponsesEditModelDraft(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addResponsesEditModels(responsesEditModelDraft); } }} onPaste={(event) => { const value = event.clipboardData.getData("text"); if (parseLines(value).length > 1) { event.preventDefault(); addResponsesEditModels(value); } }} placeholder={t("accounts.openaiModelsPlaceholder")} />
+                  <Button type="button" variant="outline" onClick={() => addResponsesEditModels(responsesEditModelDraft)} disabled={!responsesEditModelDraft.trim()}>{t("accounts.openaiModelsAdd")}</Button>
+                </div>
+                {responsesEditForm.models.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {responsesEditForm.models.map((model) => (
+                      <Badge key={model} variant="secondary" className="gap-1">
+                        {model}
+                        <button type="button" aria-label={`Remove ${model}`} onClick={() => setResponsesEditForm((form) => ({ ...form, models: form.models.filter((value) => value !== model) }))}><X className="size-3" /></button>
+                      </Badge>
+                    ))}
+                  </div>
+                ) : <p className="text-xs text-muted-foreground">{t("accounts.openaiModelsEmpty")}</p>}
+              </div>
+              <div className="space-y-1.5">
+                <span className="text-xs font-semibold text-muted-foreground">{t("accounts.groupsLabel")}</span>
+                <AccountGroupMultiSelect groups={traeGroups} value={responsesEditForm.group_ids ?? []} onChange={(value) => setResponsesEditForm((form) => ({ ...form, group_ids: value }))} placeholder={t("accounts.groupsPlaceholder")} emptyLabel={t("accounts.groupsNone")} selectedLabel={t("accounts.groupsSelected", { count: responsesEditForm.group_ids?.length ?? 0 })} />
+              </div>
+            </>
+          ) : (
+            <>
+              <label className="block space-y-1.5"><span className="text-xs font-semibold text-muted-foreground">{t("traecn.nameLabel")}</span><Input value={editForm.name} onChange={(event) => setEditForm((form) => ({ ...form, name: event.target.value }))} /></label>
+              <label className="block space-y-1.5"><span className="text-xs font-semibold text-muted-foreground">{t("traecn.hostLabel")}</span><Input value={editForm.host} onChange={(event) => setEditForm((form) => ({ ...form, host: event.target.value }))} /></label>
+              <label className="block space-y-1.5"><span className="text-xs font-semibold text-muted-foreground">{t("traecn.proxyLabel")}</span><Input value={editForm.proxyURL} onChange={(event) => setEditForm((form) => ({ ...form, proxyURL: event.target.value }))} /></label>
+              <div className="space-y-1.5">
+                <span className="text-xs font-semibold text-muted-foreground">{t("traecn.creditsPoolLabel")}</span>
+                <Select
+                  value={editForm.creditsPool}
+                  options={[
+                    { value: "auto", label: t("traecn.creditsPoolAuto") },
+                    { value: "code", label: t("traecn.creditsPoolCodeOnly") },
+                    { value: "work", label: t("traecn.creditsPoolWorkOnly") },
+                  ]}
+                  onValueChange={(value) => setEditForm((form) => ({ ...form, creditsPool: value as TraeCNCreditsPoolMode }))}
+                />
+                <span className="block text-[11px] text-muted-foreground">{t("traecn.creditsPoolHint")}</span>
+              </div>
+              <SchedulerPriorityField value={editForm.schedulerPriority} onChange={(value) => setEditForm((form) => ({ ...form, schedulerPriority: value }))} />
+              <div className="rounded-lg border border-border bg-muted/25 px-3 py-2 text-xs leading-relaxed text-muted-foreground">{t("traecn.modelsFromUpstreamHint")}</div>
+              <div className="space-y-1.5"><span className="text-xs font-semibold text-muted-foreground">{t("accounts.groupsLabel")}</span><AccountGroupMultiSelect groups={traeGroups} value={editForm.groupIDs} onChange={(value) => setEditForm((form) => ({ ...form, groupIDs: value }))} placeholder={t("accounts.groupsPlaceholder")} emptyLabel={t("accounts.groupsNone")} selectedLabel={t("accounts.groupsSelected", { count: editForm.groupIDs.length })} /></div>
+            </>
+          )}
         </div>
       </Modal>
       {testingAccount ? (

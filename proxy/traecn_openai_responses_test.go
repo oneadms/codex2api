@@ -2,7 +2,9 @@ package proxy
 
 import (
 	"context"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/codex2api/auth"
@@ -137,3 +139,57 @@ func TestTraeCNGatewayFailuresRetryWithoutPenalizingAccount(t *testing.T) {
 		}
 	}
 }
+// newChatCompletionsSSEUpstream 模拟一个只支持 /v1/chat/completions 的上游，
+// 用于覆盖 newapi 实际走的入站协议。
+func newChatCompletionsSSEUpstream(seenPath *string, seenAuth *string, seenBody *[]byte) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*seenPath = r.URL.Path
+		*seenAuth = r.Header.Get("Authorization")
+		*seenBody = readUpstreamRequestBody(r)
+		w.Header().Set("Content-Type", "text/event-stream")
+		events := []string{
+			`{"type":"response.created","response":{"id":"resp_chat_test"}}`,
+			`{"type":"response.output_text.delta","delta":"OK"}`,
+			`{"type":"response.completed","response":{"id":"resp_chat_test","status":"completed","usage":{"input_tokens":10,"output_tokens":2}}}`,
+		}
+		for _, event := range events {
+			_, _ = io.WriteString(w, "data: "+event+"\n\n")
+		}
+	}))
+}
+
+// newapi 走的是 /v1/chat/completions，与 /v1/responses 是两条独立路径。
+// TRAECN Key 在这条路径上必须同样能选中 TRAECN 页面添加的 Responses 上游。
+func TestTraeCNChannelChatCompletionsUsesTraeCNUpstreamAndInjects(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	withPayloadRules(t, `{"override":[{"models":["gpt-4.1-direct"],"params":{"instructions":"TRAECN injected prompt"}}]}`)
+	var seenPath, seenAuth string
+	var seenBody []byte
+	upstream := newChatCompletionsSSEUpstream(&seenPath, &seenAuth, &seenBody)
+	defer upstream.Close()
+
+	store := newOpenAIResponsesRelayStore(upstream.URL)
+	defer store.Stop()
+	store.FindByID(1).TraeCNUpstream = true
+	store.SetAPIKeyUpstreamChannel(92034, database.UpstreamChannelTraeCN)
+	handler := NewHandler(store, nil, nil, nil)
+	request := []byte(`{"model":"gpt-4.1-direct","messages":[{"role":"user","content":"Say hi"}],"stream":true}`)
+	recorder := invokeResponsesHandlerWithContext(t, func(c *gin.Context) {
+		c.Request.URL.Path = "/v1/chat/completions"
+		c.Set(contextAPIKeyRow, &database.APIKeyRow{
+			ID:     92034,
+			Limits: database.APIKeyLimits{UpstreamChannel: database.UpstreamChannelTraeCN},
+		})
+	}, handler.ChatCompletions, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if seenPath != "/v1/responses" || seenAuth != "Bearer sk-direct" {
+		t.Fatalf("upstream path=%q auth=%q", seenPath, seenAuth)
+	}
+	if got := gjson.GetBytes(seenBody, "instructions").String(); got != "TRAECN injected prompt" {
+		t.Fatalf("upstream instructions=%q", got)
+	}
+}
+

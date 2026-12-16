@@ -959,7 +959,7 @@ function isSchedulerPriorityInputInvalid(value: string): boolean {
   if (!trimmed) return false;
   if (!/^-?\d+$/.test(trimmed)) return true;
   const parsed = Number.parseInt(trimmed, 10);
-  return parsed < -100 || parsed > 100;
+  return parsed < -99999 || parsed > 99999;
 }
 
 function schedulerPriorityInputToValue(value: string): number | null {

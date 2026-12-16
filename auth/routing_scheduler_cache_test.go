@@ -3,6 +3,8 @@ package auth
 import (
 	"sync/atomic"
 	"testing"
+
+	"github.com/codex2api/database"
 )
 
 func newIndexedRoutingTestStore(accounts []*Account) *Store {
@@ -100,6 +102,54 @@ func TestRoutingSchedulerInvalidatesOnMembershipChange(t *testing.T) {
 	}
 	if metrics.RoutingCacheInvalidations == 0 {
 		t.Fatal("membership change did not invalidate routing cache")
+	}
+}
+
+// 账号被划入 TRAECN 渠道后，按渠道限制的 Key 必须立刻能选中它。
+// 渠道归属与分组一样是路由事实，变化时必须让路由子池缓存失效。
+func TestRoutingSchedulerInvalidatesOnTraeCNChannelChange(t *testing.T) {
+	const apiKeyID int64 = 21
+	accounts := make([]*Account, 0, 200)
+	for i := 1; i <= 199; i++ {
+		trae := newFastSchedulerTestAccount(int64(i), HealthTierHealthy, 100, 1)
+		trae.UpstreamType = UpstreamTraeCN
+		trae.AccessToken = "trae-at"
+		trae.RefreshToken = "trae-rt"
+		accounts = append(accounts, trae)
+	}
+	relay := newFastSchedulerTestAccount(200, HealthTierHealthy, 100, 1)
+	relay.UpstreamType = UpstreamOpenAIResponses
+	relay.BaseURL = "https://relay.example"
+	relay.APIKey = "sk-relay"
+	accounts = append(accounts, relay)
+
+	store := newIndexedRoutingTestStore(accounts)
+	store.SetAPIKeyUpstreamChannel(apiKeyID, database.UpstreamChannelTraeCN)
+
+	selected := store.NextExcluding(apiKeyID, nil)
+	if selected == nil || selected.DBID == relay.DBID {
+		t.Fatalf("TRAECN key selected %v before the relay joined the channel", selected)
+	}
+	store.Release(selected)
+
+	relay.mu.Lock()
+	relay.TraeCNUpstream = true
+	relay.mu.Unlock()
+	store.invalidateRoutingSchedulers()
+
+	found := false
+	for i := 0; i < 400 && !found; i++ {
+		acc := store.NextExcluding(apiKeyID, nil)
+		if acc == nil {
+			break
+		}
+		if acc.DBID == relay.DBID {
+			found = true
+		}
+		store.Release(acc)
+	}
+	if !found {
+		t.Fatal("TRAECN key never selected the relay after it joined the TRAECN channel")
 	}
 }
 

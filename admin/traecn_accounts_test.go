@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -97,7 +98,8 @@ func TestAddTraeCNAccountFirstExchangeUsesInsertedIDForResin(t *testing.T) {
 		"name":"resin-import",
 		"refresh_token":"import-rt",
 		"host":"https://trae-origin.invalid",
-		"proxy_url":"http://127.0.0.1:1"
+		"proxy_url":"http://127.0.0.1:1",
+		"scheduler_priority":99999
 	}`))
 	ginContext.Request.Header.Set("Content-Type", "application/json")
 	handler.AddTraeCNAccounts(ginContext)
@@ -151,6 +153,85 @@ func TestAddTraeCNAccountFirstExchangeUsesInsertedIDForResin(t *testing.T) {
 	}
 	if row.GetCredential("access_token") != "import-at" || row.GetCredential("refresh_token") != "import-rt-rotated" {
 		t.Fatalf("persisted credentials = %q/%q", row.GetCredential("access_token"), row.GetCredential("refresh_token"))
+	}
+	if priority, ok := row.GetCredentialInt64("scheduler_priority"); !ok || priority != 99999 {
+		t.Fatalf("persisted scheduler_priority = (%d, %t), want (99999, true)", priority, ok)
+	}
+	account := store.FindByID(response.Items[0].ID)
+	if account == nil || account.GetSchedulerPriority() != 99999 {
+		t.Fatalf("runtime scheduler priority = %v, want 99999", account)
+	}
+}
+
+func TestUpdateTraeCNAccountPersistsSchedulerPriority(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newTestAdminDB(t)
+	store := auth.NewStore(db, nil, &database.SystemSettings{MaxConcurrency: 1})
+	t.Cleanup(store.Stop)
+	handler := &Handler{db: db, store: store}
+
+	const refreshToken = "rt-traecn-priority"
+	accountID, inserted, err := db.InsertAccountWithUpstreamIfRefreshTokenAbsent(
+		context.Background(),
+		"traecn-priority",
+		"trae",
+		auth.UpstreamTraeCN,
+		refreshToken,
+		map[string]interface{}{
+			"upstream_type": auth.UpstreamTraeCN,
+			"refresh_token": refreshToken,
+			"traecn_host":   "https://trae-api-cn.mchost.guru",
+			"plan_type":     "traecn",
+		},
+		"",
+	)
+	if err != nil || !inserted {
+		t.Fatalf("insert traecn account: id=%d inserted=%t err=%v", accountID, inserted, err)
+	}
+	if err := store.LoadAccountByID(context.Background(), accountID); err != nil {
+		t.Fatalf("LoadAccountByID: %v", err)
+	}
+
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Params = gin.Params{{Key: "id", Value: strconv.FormatInt(accountID, 10)}}
+	ctx.Request = httptest.NewRequest(
+		http.MethodPatch,
+		fmt.Sprintf("/api/admin/accounts/%d/traecn", accountID),
+		strings.NewReader(`{"name":"traecn-priority","host":"https://trae-api-cn.mchost.guru","proxy_url":"","group_ids":[],"scheduler_priority":99999}`),
+	)
+	ctx.Request.Header.Set("Content-Type", "application/json")
+	handler.UpdateTraeCNAccount(ctx)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("update status = %d, body=%s", recorder.Code, recorder.Body.String())
+	}
+
+	row, err := db.GetAccountByID(context.Background(), accountID)
+	if err != nil {
+		t.Fatalf("GetAccountByID: %v", err)
+	}
+	if priority, ok := row.GetCredentialInt64("scheduler_priority"); !ok || priority != 99999 {
+		t.Fatalf("persisted scheduler_priority = (%d, %t), want (99999, true)", priority, ok)
+	}
+	if account := store.FindByID(accountID); account == nil || account.GetSchedulerPriority() != 99999 {
+		t.Fatalf("runtime scheduler priority = %v, want 99999", account)
+	}
+
+	resetRecorder := httptest.NewRecorder()
+	resetContext, _ := gin.CreateTestContext(resetRecorder)
+	resetContext.Params = gin.Params{{Key: "id", Value: strconv.FormatInt(accountID, 10)}}
+	resetContext.Request = httptest.NewRequest(
+		http.MethodPatch,
+		fmt.Sprintf("/api/admin/accounts/%d/traecn", accountID),
+		strings.NewReader(`{"name":"traecn-priority","host":"https://trae-api-cn.mchost.guru","proxy_url":"","group_ids":[],"scheduler_priority":null}`),
+	)
+	resetContext.Request.Header.Set("Content-Type", "application/json")
+	handler.UpdateTraeCNAccount(resetContext)
+	if resetRecorder.Code != http.StatusOK {
+		t.Fatalf("reset status = %d, body=%s", resetRecorder.Code, resetRecorder.Body.String())
+	}
+	if account := store.FindByID(accountID); account == nil || account.GetSchedulerPriority() != 0 {
+		t.Fatalf("runtime scheduler priority after reset = %v, want 0", account)
 	}
 }
 

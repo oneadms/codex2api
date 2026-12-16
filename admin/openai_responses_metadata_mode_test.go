@@ -121,6 +121,141 @@ func TestAddOpenAIResponsesAccountCanJoinTraeCNGroup(t *testing.T) {
 	}
 }
 
+func TestAddOpenAIResponsesAccountPersistsSchedulerPriority(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newTestAdminDB(t)
+	store := auth.NewStore(db, nil, nil)
+	t.Cleanup(store.Stop)
+	handler := &Handler{db: db, store: store}
+	const priority int64 = 99999
+
+	recorder := invokeOpenAIResponsesJSONHandler(t, http.MethodPost, "/api/admin/accounts/openai-responses", nil,
+		addOpenAIResponsesAccountReq{
+			Name:              "responses-priority",
+			BaseURL:           "https://responses.example",
+			APIKey:            "sk-responses-priority",
+			Models:            []string{"gpt-4.1"},
+			TraeCNChannel:     true,
+			SchedulerPriority: json.RawMessage("99999"),
+		}, handler.AddOpenAIResponsesAccount)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("add Responses API account status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var added struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &added); err != nil {
+		t.Fatalf("decode account response: %v", err)
+	}
+	row, err := db.GetAccountByID(context.Background(), added.ID)
+	if err != nil {
+		t.Fatalf("GetAccountByID: %v", err)
+	}
+	if got, ok := row.GetCredentialInt64("scheduler_priority"); !ok || got != priority {
+		t.Fatalf("persisted scheduler_priority = (%d, %t), want %d", got, ok, priority)
+	}
+	account := store.FindByID(added.ID)
+	if account == nil || account.GetSchedulerPriority() != priority {
+		t.Fatalf("runtime scheduler priority = %v, want %d", account, priority)
+	}
+}
+
+func TestUpdateOpenAIResponsesAccountSettingsGroupsAndPriority(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newTestAdminDB(t)
+	store := auth.NewStore(db, nil, nil)
+	t.Cleanup(store.Stop)
+	handler := &Handler{db: db, store: store}
+
+	createdGroup := invokeAccountGroupHandler(t, http.MethodPost, "/api/admin/account-groups", nil,
+		`{"name":"traecn-responses-edit","channel":"traecn"}`, handler.CreateAccountGroup)
+	if createdGroup.Code != http.StatusOK {
+		t.Fatalf("create TRAECN group status = %d: %s", createdGroup.Code, createdGroup.Body.String())
+	}
+	var group struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(createdGroup.Body.Bytes(), &group); err != nil {
+		t.Fatalf("decode group response: %v", err)
+	}
+
+	addRecorder := invokeOpenAIResponsesJSONHandler(t, http.MethodPost, "/api/admin/accounts/openai-responses", nil,
+		addOpenAIResponsesAccountReq{
+			Name:          "responses-before-edit",
+			BaseURL:       "https://before.example",
+			APIKey:        "sk-responses-edit",
+			Models:        []string{"gpt-4.1"},
+			TraeCNChannel: true,
+		}, handler.AddOpenAIResponsesAccount)
+	if addRecorder.Code != http.StatusOK {
+		t.Fatalf("add Responses API account status = %d: %s", addRecorder.Code, addRecorder.Body.String())
+	}
+	var added struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(addRecorder.Body.Bytes(), &added); err != nil {
+		t.Fatalf("decode added account: %v", err)
+	}
+
+	updatePath := fmt.Sprintf("/api/admin/accounts/%d/openai-responses", added.ID)
+	params := gin.Params{{Key: "id", Value: fmt.Sprintf("%d", added.ID)}}
+	updateRecorder := invokeOpenAIResponsesJSONHandler(t, http.MethodPut, updatePath, params, addOpenAIResponsesAccountReq{
+		Name:              "responses-after-edit",
+		BaseURL:           "https://after.example/v1",
+		Models:            []string{"gpt-4.1", "gpt-5"},
+		GroupIDs:          json.RawMessage(fmt.Sprintf("[%d]", group.ID)),
+		ProxyURL:          "http://127.0.0.1:7890",
+		SchedulerPriority: json.RawMessage("99999"),
+	}, handler.UpdateOpenAIResponsesAccount)
+	if updateRecorder.Code != http.StatusOK {
+		t.Fatalf("update status = %d: %s", updateRecorder.Code, updateRecorder.Body.String())
+	}
+
+	row, err := db.GetAccountByID(context.Background(), added.ID)
+	if err != nil {
+		t.Fatalf("GetAccountByID: %v", err)
+	}
+	if row.Name != "responses-after-edit" || row.GetCredential("base_url") != "https://after.example/v1" || row.ProxyURL != "http://127.0.0.1:7890" {
+		t.Fatalf("updated account = name %q base %q proxy %q", row.Name, row.GetCredential("base_url"), row.ProxyURL)
+	}
+	models := row.GetCredentialStringSlice("models")
+	if len(models) != 2 || models[0] != "gpt-4.1" || models[1] != "gpt-5" {
+		t.Fatalf("updated models = %v, want [gpt-4.1 gpt-5]", models)
+	}
+	if got, ok := row.GetCredentialInt64("scheduler_priority"); !ok || got != 99999 {
+		t.Fatalf("persisted scheduler_priority = (%d, %t), want 99999", got, ok)
+	}
+	groupIDs, err := db.GetAccountGroupIDs(context.Background(), added.ID)
+	if err != nil || len(groupIDs) != 1 || groupIDs[0] != group.ID {
+		t.Fatalf("account groups = %v (err %v), want [%d]", groupIDs, err, group.ID)
+	}
+	account := store.FindByID(added.ID)
+	if account == nil || account.GetSchedulerPriority() != 99999 {
+		t.Fatalf("runtime scheduler priority = %v, want 99999", account)
+	}
+	if snapshot := account.GetAccountListRuntimeSnapshot(); len(snapshot.GroupIDs) != 1 || snapshot.GroupIDs[0] != group.ID {
+		t.Fatalf("runtime groups = %v, want [%d]", snapshot.GroupIDs, group.ID)
+	}
+
+	resetRecorder := invokeOpenAIResponsesJSONHandler(t, http.MethodPut, updatePath, params, addOpenAIResponsesAccountReq{
+		Name:              "responses-after-edit",
+		BaseURL:           "https://after.example/v1",
+		Models:            []string{"gpt-4.1", "gpt-5"},
+		GroupIDs:          json.RawMessage("[]"),
+		SchedulerPriority: json.RawMessage("null"),
+	}, handler.UpdateOpenAIResponsesAccount)
+	if resetRecorder.Code != http.StatusOK {
+		t.Fatalf("reset status = %d: %s", resetRecorder.Code, resetRecorder.Body.String())
+	}
+	account = store.FindByID(added.ID)
+	if account == nil || account.GetSchedulerPriority() != 0 {
+		t.Fatalf("runtime scheduler priority after reset = %v, want 0", account)
+	}
+	if groupIDs, err := db.GetAccountGroupIDs(context.Background(), added.ID); err != nil || len(groupIDs) != 0 {
+		t.Fatalf("account groups after clear = %v (err %v), want empty", groupIDs, err)
+	}
+}
+
 func TestAddOpenAIResponsesCodexClientMetadataModeDefaultsAndValidation(t *testing.T) {
 	t.Run("omitted defaults to auto", func(t *testing.T) {
 		gin.SetMode(gin.TestMode)
