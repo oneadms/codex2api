@@ -480,7 +480,10 @@ type continuousRetryStreamItem[T any] struct {
 // therefore emit heartbeats without racing real SSE or WebSocket output.
 func readStreamWithContinuousRetryKeepalive[T any](ctx context.Context, read func(func(T) bool) error, callback func(T) bool) error {
 	keepalive := continuousRetryKeepaliveForContext(ctx)
-	if keepalive == nil || !keepalive.Active() || continuousRetryKeepaliveInterval <= 0 {
+	// 读取开始时保活可能尚未激活（流式请求要等首个数据块写出后才激活，
+	// 避免心跳提前提交 200 header）。这里不能据此退回无保活读取：激活后
+	// Keepalive 会在同一循环内自然开始心跳；未激活时它本身是空操作。
+	if keepalive == nil || continuousRetryKeepaliveInterval <= 0 {
 		return read(callback)
 	}
 

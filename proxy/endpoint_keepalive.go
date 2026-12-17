@@ -45,6 +45,17 @@ func (h *Handler) activateAnthropicMessagesKeepalive(ctx context.Context, accoun
 		setContinuousRetryKeepaliveActive(ctx, store != nil && store.ClaudeStreamKeepaliveEnabled())
 		return
 	}
+	if stream {
+		// 中继账号在首个数据块写出前不激活保活：保活会提交 200 header，
+		// 之后的 response.failed 只能以 200 + 流内错误收尾。此处仅打开开关，
+		// 由流处理在首次写出后激活（见 handler_anthropic.go wroteAnyBody 处）。
+		if keepalive := continuousRetryKeepaliveForContext(ctx); keepalive != nil {
+			if controller, ok := keepalive.(interface{ SetEnabled(bool) }); ok {
+				controller.SetEnabled(true)
+			}
+		}
+		return
+	}
 	setContinuousRetryKeepaliveActive(ctx, true)
 }
 

@@ -4238,7 +4238,11 @@ func (h *Handler) responsesValidated(c *gin.Context, validated responsesValidate
 	defer stopRetryDeadline()
 	stopRetryKeepalive := installContinuousRetrySSEKeepalive(c, isStream, "text/event-stream")
 	defer stopRetryKeepalive()
-	activateContinuousRetryKeepalive(c.Request.Context())
+	// 流式请求在首个数据块写出前不激活下游保活，避免保活提前提交 200 header
+	// 后，首包前的 response.failed 只能以 200 + 流内错误收尾（见 ChatCompletions 同处说明）。
+	if !isStream {
+		activateContinuousRetryKeepalive(c.Request.Context())
+	}
 
 	// 3. 带重试的上游请求
 	maxRetries := h.getMaxRetries()
@@ -5022,6 +5026,13 @@ func (h *Handler) responsesValidated(c *gin.Context, validated responsesValidate
 							clientGone = true
 						} else if wrote {
 							wroteAnyBody = true
+							activateContinuousRetryKeepalive(c.Request.Context())
+						}
+						// 上游已产出真实内容但被输出过滤安全窗扣留时也启动保活：
+						// 内容产出后的 response.failed 已走流内 error，不依赖
+						// 首包前的 HTTP 错误码；长时间思考期间仍需刷新下游。
+						if contentTokenSeen && !clientGone && writeErr == nil {
+							activateContinuousRetryKeepalive(c.Request.Context())
 						}
 					}
 					return !standaloneErrorAfterOutput && !isResponsesTerminalEvent(eventType)
@@ -5756,6 +5767,13 @@ func (h *Handler) responsesValidated(c *gin.Context, validated responsesValidate
 						clientGone = true
 					} else if wrote {
 						wroteAnyBody = true
+						activateContinuousRetryKeepalive(c.Request.Context())
+					}
+					// 上游已产出真实内容但被输出过滤安全窗扣留时也启动保活：
+					// 内容产出后的 response.failed 已走流内 error，不依赖
+					// 首包前的 HTTP 错误码；长时间思考期间仍需刷新下游。
+					if contentTokenSeen && !clientGone && writeErr == nil {
+						activateContinuousRetryKeepalive(c.Request.Context())
 					}
 				}
 				return !standaloneErrorAfterOutput && !isResponsesTerminalEvent(eventType)
@@ -7220,7 +7238,12 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 	defer stopRetryDeadline()
 	stopRetryKeepalive := installContinuousRetrySSEKeepalive(c, isStream, "text/event-stream")
 	defer stopRetryKeepalive()
-	activateContinuousRetryKeepalive(c.Request.Context())
+	// 流式请求在首个数据块写出前不激活下游保活：保活会提交 200 header，
+	// 之后的 response.failed 就无法再按真实错误码返回，计费型下游会把它
+	// 当成功请求按估算 input token 扣费。首包写出后再激活（见下方 wrote 处）。
+	if !isStream {
+		activateContinuousRetryKeepalive(c.Request.Context())
+	}
 
 	sessionIdentity := resolveRequestSessionIdentity(c.Request.Header, codexBody)
 	accountFilter = applyAffinityGroupRouting(c, sessionIdentity, accountFilter)
@@ -7892,6 +7915,13 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 						clientGone = true
 					} else if wrote {
 						wroteAnyBody = true
+						activateContinuousRetryKeepalive(c.Request.Context())
+					}
+					// 上游已产出真实内容但被输出过滤安全窗扣留时也启动保活：
+					// 此时 response.failed 已按"首包后失败"走流内 error，不会再
+					// 依赖首包前的 HTTP 错误码返回；长时间思考期间仍需刷新下游。
+					if contentTokenSeen && !clientGone && writeErr == nil {
+						activateContinuousRetryKeepalive(c.Request.Context())
 					}
 					if shouldDefer && !wrote {
 						return !isResponsesTerminalEvent(eventType)

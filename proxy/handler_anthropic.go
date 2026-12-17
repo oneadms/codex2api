@@ -1470,6 +1470,7 @@ func (h *Handler) Messages(c *gin.Context) {
 						return false
 					}
 					wroteAnyBody = true
+					h.activateAnthropicMessagesKeepalive(c.Request.Context(), account, true)
 				}
 
 				return !isResponsesTerminalEvent(eventType)
