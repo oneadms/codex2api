@@ -150,7 +150,7 @@ func MinimalCodexCLIUserAgentForHeaders() string {
 // 同源（applyOpenAIResponsesRequestHeaders），installation id 与对话请求体
 // client_metadata 取同一个按中转凭据派生的值（issue #774）。
 func ApplyCodexModelDiscoveryHeaders(headers http.Header, account *auth.Account, baseURL, apiKey string) {
-	if headers == nil {
+	if headers == nil || account.IsTraeCNUpstream() {
 		return
 	}
 	identity := ResolveCodexMaintenanceIdentity(account, nil)

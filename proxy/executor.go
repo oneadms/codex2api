@@ -962,7 +962,7 @@ func ExecuteOpenAIResponsesRequest(ctx context.Context, account *auth.Account, r
 	endpoint := auth.OpenAIResponsesEndpoint(baseURL, "/v1/responses")
 	capabilityKey := openAIResponsesCodexMetadataCapabilityKey(account, baseURL)
 	clientMetadataMode := account.OpenAIResponsesCodexClientMetadataMode()
-	relayPassthrough := codexIdentityPassthroughActive(account, headers)
+	relayPassthrough := account.IsTraeCNUpstream() || codexIdentityPassthroughActive(account, headers)
 	proxyInjectedMetadata := false
 	if !relayPassthrough {
 		if clientMetadataMode == auth.CodexClientMetadataModeAlways {
@@ -1450,6 +1450,28 @@ func applyCodexRequestHeaders(req *http.Request, account *auth.Account, accessTo
 
 func applyOpenAIResponsesRequestHeaders(req *http.Request, account *auth.Account, apiKey string, headers http.Header) error {
 	if req == nil {
+		return nil
+	}
+	// TRAECN 中转不走 Codex 身份生成，包括普通透传模式的缺省值补全。
+	if account.IsTraeCNUpstream() {
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		// Explicitly suppress net/http's default UA when the client sent none.
+		req.Header.Set("User-Agent", "")
+		for _, name := range []string{
+			"User-Agent", "Accept", "Accept-Language", "Originator", "Version",
+			"OpenAI-Beta", "OpenAI-Organization", "OpenAI-Project", "Idempotency-Key",
+			"X-Request-Id", "X-Client-Request-Id", "Traceparent", "Tracestate",
+			"Session-Id", "Session_id", "Thread-Id", "X-Codex-App-Version", codexBetaFeaturesHeader,
+			"X-Codex-Turn-State", "X-Codex-Turn-Metadata", codexResponsesLiteHeader,
+		} {
+			if values := headers.Values(name); len(values) > 0 {
+				req.Header[http.CanonicalHeaderKey(name)] = append([]string(nil), values...)
+			}
+		}
+		applyAccountCustomHeaders(req, account)
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+		RecordUpstreamUserAgent(req.Context(), req.Header.Get("User-Agent"))
 		return nil
 	}
 	passthrough := codexIdentityPassthroughActive(account, headers)

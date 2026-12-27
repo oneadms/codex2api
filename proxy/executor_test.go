@@ -2103,3 +2103,45 @@ func TestExecuteRequestHTTPStripsTopLevelEnvelopeType(t *testing.T) {
 		t.Fatal("timed out waiting for upstream request")
 	}
 }
+
+func TestTraeCNResponsesRelayClientIdentity(t *testing.T) {
+	for _, ua := range []string{"", "custom-client/1.0", "codex_cli_rs/0.123.0"} {
+		t.Run("ua="+ua, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got := r.UserAgent(); got != ua {
+					t.Errorf("UA=%q want %q", got, ua)
+				}
+				for _, name := range []string{"Originator", "Version", "X-Codex-App-Version", codexBetaFeaturesHeader, "Cookie"} {
+					if r.Header.Get(name) != "" {
+						t.Errorf("unexpected %s", name)
+					}
+				}
+				if r.Header.Get("Authorization") != "Bearer relay" || r.Header.Get("X-Client-Request-Id") != "client-id" {
+					t.Error("incorrect relay headers")
+				}
+				body, _ := io.ReadAll(r.Body)
+				if codexClientInstallationID(body) != "" {
+					t.Error("injected Codex installation ID")
+				}
+				_, _ = io.WriteString(w, "{}")
+			}))
+			defer server.Close()
+			account := &auth.Account{DBID: time.Now().UnixNano(), UpstreamType: auth.UpstreamOpenAIResponses, TraeCNUpstream: true, BaseURL: server.URL, APIKey: "relay", CodexClientMetadataMode: auth.CodexClientMetadataModeAlways}
+			h := http.Header{"X-Client-Request-Id": {"client-id"}, "Cookie": {"private"}, "Authorization": {"Bearer downstream"}}
+			if ua != "" {
+				h.Set("User-Agent", ua)
+			}
+			resp, err := ExecuteOpenAIResponsesRequest(t.Context(), account, []byte(`{"model":"test","input":"hi"}`), "", h)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			h.Set("Originator", "client")
+			h.Set("Version", "1.2.3")
+			ws, err := openAIResponsesWebsocketHeadersChecked(openAIResponsesWSHeaderInput{account: account, apiKey: "relay", downstream: h, endpoint: server.URL})
+			if err != nil || ws.Get("Originator") != "client" || ws.Get("Version") != "1.2.3" || ws.Get("User-Agent") != ua || ws.Get("X-Codex-App-Version") != "" {
+				t.Errorf("unexpected websocket identity: %v", err)
+			}
+		})
+	}
+}

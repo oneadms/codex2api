@@ -127,10 +127,19 @@ func executeOpenAIResponsesWebsocket(ctx context.Context, account *auth.Account,
 	}
 	body := prepareOpenAIResponsesWebsocketBody(requestBody)
 	record := beginUpstreamTrace(ctx, account, proxyURL, true)
+	keyHash := openAIResponsesWSKeyHash(apiKey)
+	if account.IsTraeCNUpstream() {
+		// A reused handshake cannot forward a different client's headers.
+		digest := sha256.New()
+		if err := headers.Write(digest); err != nil {
+			return nil, err
+		}
+		keyHash += fmt.Sprintf(":%x", digest.Sum(nil))
+	}
 	resp, err := openAIResponsesWebsocketPool.roundTrip(ctx, openAIResponsesWSSpec{
 		accountID: account.ID(),
 		baseURL:   strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		keyHash:   openAIResponsesWSKeyHash(apiKey),
+		keyHash:   keyHash,
 		proxyURL:  strings.TrimSpace(proxyURL),
 		wsURL:     wsURL,
 		headers:   headers,
