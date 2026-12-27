@@ -2366,45 +2366,23 @@ func executeTraeCNRequest(ctx context.Context, store *auth.Store, account *auth.
 	req.Header = auth.TraeCNRequestHeaders(account, accessToken, requestID)
 	// 真实客户端会带上同一条上游 URL 作为 Referer（抓包实测），补上以免少一个客户端特征。
 	req.Header.Set("Referer", endpoint)
-	// Keep Trae authentication, device and transport headers. Snapshot only
-	// client metadata for Responses, including any subsequent continuations.
-	forward := make(http.Header)
-	if inbound == GrokProtocolResponses {
-		for _, key := range []string{
-			"User-Agent", "Accept", "Accept-Language", "Originator", "Version",
-			"OpenAI-Beta", "OpenAI-Organization", "OpenAI-Project", "Idempotency-Key",
-			"X-Request-Id", "X-Client-Request-Id", "Traceparent", "Tracestate",
-			"Session-Id", "Thread-Id", "X-Codex-App-Version", "X-Codex-Beta-Features",
-			"X-Codex-Turn-State", "X-Codex-Turn-Metadata",
-		} {
-			for _, value := range downstreamHeaders.Values(key) {
-				if strings.TrimSpace(value) != "" && !strings.ContainsAny(value, "\r\n") {
-					forward.Add(key, value)
-				}
-			}
-		}
-	}
+	// Do not forward the downstream client User-Agent. Trae includes it in its
+	// desktop-client fingerprint and returns application code 4011 for generic
+	// Go/Codex user agents even when the token and request body are valid.
 	account.Mu().RLock()
 	customHeaders := make(map[string]string, len(account.CustomHeaders))
 	for key, value := range account.CustomHeaders {
 		customHeaders[key] = value
 	}
 	account.Mu().RUnlock()
-	applyHeaders := func(h http.Header) {
-		for key, values := range forward {
-			h[key] = values
+	for key, value := range customHeaders {
+		if strings.EqualFold(key, "Authorization") || strings.EqualFold(key, "X-Cloudide-Token") {
+			continue
 		}
-		for key, value := range customHeaders {
-			if strings.EqualFold(key, "Authorization") || strings.EqualFold(key, "X-Cloudide-Token") {
-				continue
-			}
-			if !strings.ContainsAny(value, "\r\n") {
-				h.Set(key, value)
-			}
+		if !strings.ContainsAny(value, "\r\n") {
+			req.Header.Set(key, value)
 		}
 	}
-	applyHeaders(req.Header)
-	RecordUpstreamUserAgent(ctx, req.Header.Get("User-Agent"))
 	// Refreshed/access/custom credentials can be echoed by an upstream error.
 	for key, values := range req.Header {
 		k := strings.ToLower(key)
@@ -2488,7 +2466,14 @@ func executeTraeCNRequest(ctx context.Context, store *auth.Store, account *auth.
 		}
 		nextReq.Header = auth.TraeCNRequestHeaders(account, accessToken, uuid.NewString())
 		nextReq.Header.Set("Referer", endpoint)
-		applyHeaders(nextReq.Header)
+		for key, value := range customHeaders {
+			if strings.EqualFold(key, "Authorization") || strings.EqualFold(key, "X-Cloudide-Token") {
+				continue
+			}
+			if !strings.ContainsAny(value, "\r\n") {
+				nextReq.Header.Set(key, value)
+			}
+		}
 		egress.ApplyHeaders(nextReq.Header)
 		nextResp, nextErr := client.Do(nextReq)
 		if nextErr != nil {

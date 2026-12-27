@@ -326,11 +326,8 @@ func TestExecuteTraeCNRequestAggregatesNonStreamingResponses(t *testing.T) {
 		if r.Header.Get("x-ide-token") != "AT" {
 			t.Errorf("unexpected auth headers: %#v", r.Header)
 		}
-		if got := r.Header.Get("User-Agent"); got != "traecn-test" {
-			t.Errorf("User-Agent = %q, want traecn-test", got)
-		}
-		if r.Header.Get("X-Client-Request-Id") != "client-id" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
-			t.Error("unexpected Responses header forwarding")
+		if got := r.Header.Get("User-Agent"); got != auth.TraeCNDefaultUserAgent {
+			t.Errorf("User-Agent = %q, want %q (downstream UA must not leak)", got, auth.TraeCNDefaultUserAgent)
 		}
 		requestBody, _ = io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -347,10 +344,7 @@ func TestExecuteTraeCNRequestAggregatesNonStreamingResponses(t *testing.T) {
 		TraeCNHost:   server.URL,
 	}
 	inbound := []byte(`{"model":"DeepSeek-V4-Pro","input":"hi","stream":false}`)
-	resp, err := ExecuteTraeCNRequest(t.Context(), account, GrokProtocolResponses, inbound, inbound, "", http.Header{
-		"User-Agent": {"traecn-test"}, "X-Client-Request-Id": {"client-id"},
-		"Authorization": {"Bearer downstream"}, "Cookie": {"session=private"}, "X-Ide-Token": {"downstream"},
-	})
+	resp, err := ExecuteTraeCNRequest(t.Context(), account, GrokProtocolResponses, inbound, inbound, "", http.Header{"User-Agent": []string{"traecn-test"}})
 	if err != nil {
 		t.Fatalf("ExecuteTraeCNRequest() error = %v", err)
 	}
