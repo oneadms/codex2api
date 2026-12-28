@@ -89,8 +89,9 @@ func openAIResponsesWebsocketHeadersChecked(input openAIResponsesWSHeaderInput) 
 		return nil, err
 	}
 	headers := req.Header.Clone()
+	traeCNRelay := input.account.IsTraeCNUpstream()
 	for name := range headers {
-		if openAIResponsesWSHopHeader(name) {
+		if openAIResponsesWSHopHeader(name) && !(traeCNRelay && name == "Accept") {
 			headers.Del(name)
 		}
 	}

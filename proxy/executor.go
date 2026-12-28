@@ -980,7 +980,21 @@ func ExecuteOpenAIResponsesRequest(ctx context.Context, account *auth.Account, r
 		return executeOpenAIResponsesWebsocket(ctx, account, requestBody, proxyURL, headers, baseURL, apiKey)
 	}
 
-	client := getPooledClient(account, proxyURL)
+	client := gatewayHTTPClient(ctx, getPooledClient(account, proxyURL))
+	if account.IsTraeCNUpstream() && client.CheckRedirect == nil {
+		relayClient := *client
+		relayClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			origin := via[0].URL
+			if req.URL.Scheme != origin.Scheme || !strings.EqualFold(req.URL.Host, origin.Host) {
+				return http.ErrUseLastResponse
+			}
+			if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
+			}
+			return nil
+		}
+		client = &relayClient
+	}
 	send := func(body []byte) (*http.Response, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 		if err != nil {
@@ -992,7 +1006,7 @@ func ExecuteOpenAIResponsesRequest(ctx context.Context, account *auth.Account, r
 		if err := ConsumeAPIKeyModelRequestQuota(ctx, gjson.GetBytes(body, "model").String()); err != nil {
 			return nil, err
 		}
-		resp, err := doTracedUpstreamRequest(gatewayHTTPClient(ctx, client), req, account, proxyURL)
+		resp, err := doTracedUpstreamRequest(client, req, account, proxyURL)
 		if err != nil {
 			if shouldRecyclePooledClient(err) {
 				recyclePooledClient(account, proxyURL)
@@ -1458,17 +1472,7 @@ func applyOpenAIResponsesRequestHeaders(req *http.Request, account *auth.Account
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		// Explicitly suppress net/http's default UA when the client sent none.
 		req.Header.Set("User-Agent", "")
-		for _, name := range []string{
-			"User-Agent", "Accept", "Accept-Language", "Originator", "Version",
-			"OpenAI-Beta", "OpenAI-Organization", "OpenAI-Project", "Idempotency-Key",
-			"X-Request-Id", "X-Client-Request-Id", "Traceparent", "Tracestate",
-			"Session-Id", "Session_id", "Thread-Id", "X-Codex-App-Version", codexBetaFeaturesHeader,
-			"X-Codex-Turn-State", "X-Codex-Turn-Metadata", codexResponsesLiteHeader,
-		} {
-			if values := headers.Values(name); len(values) > 0 {
-				req.Header[http.CanonicalHeaderKey(name)] = append([]string(nil), values...)
-			}
-		}
+		forwardTraeCNResponsesHeaders(req.Header, headers)
 		applyAccountCustomHeaders(req, account)
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 		RecordUpstreamUserAgent(req.Context(), req.Header.Get("User-Agent"))
@@ -1542,6 +1546,31 @@ func applyOpenAIResponsesRequestHeaders(req *http.Request, account *auth.Account
 	applyAccountCustomHeaders(req, account)
 	RecordUpstreamUserAgent(req.Context(), req.Header.Get("User-Agent"))
 	return nil
+}
+
+func forwardTraeCNResponsesHeaders(dst, src http.Header) {
+	connectionHeaders := make(map[string]struct{})
+	for _, line := range src.Values("Connection") {
+		for token := range strings.SplitSeq(line, ",") {
+			connectionHeaders[strings.ToLower(strings.TrimSpace(token))] = struct{}{}
+		}
+	}
+	for name, values := range src {
+		lower := strings.ToLower(name)
+		if _, hop := connectionHeaders[lower]; hop || strings.HasPrefix(lower, "sec-websocket-") || strings.HasPrefix(lower, "x-forwarded-") {
+			continue
+		}
+		switch lower {
+		case "authorization", "proxy-authorization", "proxy-authenticate", "cookie", "x-api-key", "anthropic-auth-token", "x-goog-api-key",
+			"connection", "proxy-connection", "keep-alive", "te", "trailer", "transfer-encoding", "upgrade",
+			"host", "content-length", "content-type", "content-encoding", "accept-encoding", "expect",
+			"forwarded", "x-real-ip", "x-resin-account", strings.ToLower(downstreamAffinityHeader):
+			continue
+		}
+		if len(values) > 0 {
+			dst[http.CanonicalHeaderKey(name)] = append([]string(nil), values...)
+		}
+	}
 }
 
 // codexIdentityPassthroughActive 判断 OpenAI Responses 中转账号是否开启

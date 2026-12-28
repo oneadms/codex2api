@@ -2107,17 +2107,32 @@ func TestExecuteRequestHTTPStripsTopLevelEnvelopeType(t *testing.T) {
 func TestTraeCNResponsesRelayClientIdentity(t *testing.T) {
 	for _, ua := range []string{"", "custom-client/1.0", "codex_cli_rs/0.123.0"} {
 		t.Run("ua="+ua, func(t *testing.T) {
+			checkForwardedHeaders := func(headers http.Header) {
+				t.Helper()
+				if got := strings.Join(headers.Values("X-Agent-Tag"), ","); got != "first,second" {
+					t.Errorf("X-Agent-Tag = %q", got)
+				}
+				if headers.Get("Baggage") != "agent=example" || headers.Get("X-Stainless-Lang") != "js" || headers.Get("Accept") != "text/event-stream" {
+					t.Error("missing application headers")
+				}
+				if headers.Get("Authorization") != "Bearer relay" || headers.Get("X-Client-Request-Id") != "client-id" {
+					t.Error("incorrect relay headers")
+				}
+				for _, name := range []string{"Cookie", "X-Api-Key", "Anthropic-Auth-Token", "X-Goog-Api-Key", "Proxy-Authorization", "X-Agent-Hop", "Sec-WebSocket-Protocol", "X-Forwarded-For", downstreamAffinityHeader} {
+					if headers.Get(name) != "" {
+						t.Errorf("unexpected forwarded %s", name)
+					}
+				}
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				checkForwardedHeaders(r.Header)
 				if got := r.UserAgent(); got != ua {
 					t.Errorf("UA=%q want %q", got, ua)
 				}
-				for _, name := range []string{"Originator", "Version", "X-Codex-App-Version", codexBetaFeaturesHeader, "Cookie"} {
+				for _, name := range []string{"Originator", "Version", "X-Codex-App-Version", codexBetaFeaturesHeader} {
 					if r.Header.Get(name) != "" {
 						t.Errorf("unexpected %s", name)
 					}
-				}
-				if r.Header.Get("Authorization") != "Bearer relay" || r.Header.Get("X-Client-Request-Id") != "client-id" {
-					t.Error("incorrect relay headers")
 				}
 				body, _ := io.ReadAll(r.Body)
 				if codexClientInstallationID(body) != "" {
@@ -2127,7 +2142,15 @@ func TestTraeCNResponsesRelayClientIdentity(t *testing.T) {
 			}))
 			defer server.Close()
 			account := &auth.Account{DBID: time.Now().UnixNano(), UpstreamType: auth.UpstreamOpenAIResponses, TraeCNUpstream: true, BaseURL: server.URL, APIKey: "relay", CodexClientMetadataMode: auth.CodexClientMetadataModeAlways}
-			h := http.Header{"X-Client-Request-Id": {"client-id"}, "Cookie": {"private"}, "Authorization": {"Bearer downstream"}}
+			h := http.Header{
+				"X-Client-Request-Id": {"client-id"}, "Cookie": {"private"}, "Authorization": {"Bearer downstream"},
+				"X-Api-Key": {"downstream"}, "Anthropic-Auth-Token": {"downstream"}, "X-Goog-Api-Key": {"downstream"},
+				"Proxy-Authorization": {"downstream"}, "Sec-Websocket-Protocol": {"downstream"},
+				"X-Forwarded-For": {"192.0.2.1"}, downstreamAffinityHeader: {"local"},
+				"Connection": {"keep-alive, x-agent-hop"}, "X-Agent-Hop": {"local"},
+				"X-Agent-Tag": {"first", "second"}, "Baggage": {"agent=example"}, "X-Stainless-Lang": {"js"},
+				"Accept": {"text/event-stream"},
+			}
 			if ua != "" {
 				h.Set("User-Agent", ua)
 			}
@@ -2142,6 +2165,35 @@ func TestTraeCNResponsesRelayClientIdentity(t *testing.T) {
 			if err != nil || ws.Get("Originator") != "client" || ws.Get("Version") != "1.2.3" || ws.Get("User-Agent") != ua || ws.Get("X-Codex-App-Version") != "" {
 				t.Errorf("unexpected websocket identity: %v", err)
 			}
+			checkForwardedHeaders(ws)
 		})
+	}
+}
+
+func TestTraeCNResponsesRelayKeepsHeadersOnConfiguredOrigin(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("followed a redirect to a different origin")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer other.Close()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Agent-Context") != "private context" {
+			t.Error("missing application header")
+		}
+		if r.URL.Path == "/v1/responses" {
+			http.Redirect(w, r, "/same-origin", http.StatusTemporaryRedirect)
+			return
+		}
+		http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
+	}))
+	defer upstream.Close()
+	account := &auth.Account{UpstreamType: auth.UpstreamOpenAIResponses, TraeCNUpstream: true, BaseURL: upstream.URL, APIKey: "relay"}
+	resp, err := ExecuteOpenAIResponsesRequest(t.Context(), account, []byte(`{"model":"test","input":"hi"}`), "", http.Header{"X-Agent-Context": {"private context"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusTemporaryRedirect || resp.Request.URL.Path != "/same-origin" {
+		t.Errorf("response = %d %s, want redirect from /same-origin", resp.StatusCode, resp.Request.URL.Path)
 	}
 }
